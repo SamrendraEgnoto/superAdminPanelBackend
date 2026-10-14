@@ -35,6 +35,7 @@ router.get('/superadmins', requireRoot, superAdminCtrl.listSuperAdmins);
 router.get('/superadmins/:id', requireRoot, superAdminCtrl.getSuperAdmin);
 router.post('/superadmins', requireRoot, superAdminCtrl.createSuperAdmin);
 router.put('/superadmins/:id', requireRoot, superAdminCtrl.updateSuperAdmin);
+router.put('/superadmins/:id/status', requireRoot, superAdminCtrl.toggleSuperAdminStatus);
 router.delete('/superadmins/:id', requireRoot, superAdminCtrl.deleteSuperAdmin);
 
 // ===== DSA Personal Embed Keys =====

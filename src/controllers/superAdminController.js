@@ -113,7 +113,7 @@ export async function updateProfile(req, res, next) {
       const normEmail = updates.email.trim().toLowerCase();
       const conflict = await checkEmailExistsAcrossAllRoles(normEmail, req.user.id);
       if (conflict.exists) {
-        return res.status(409).json({ message: `An account with this email already exists as ${conflict.role}` });
+        return res.status(409).json({ message: conflict.message || 'Email already exists.' });
       }
       updates.email = normEmail;
       updates.emailHash = hashEmail(normEmail);
@@ -187,7 +187,7 @@ export async function createSuperAdmin(req, res, next) {
     const normalizedEmail = email.trim().toLowerCase();
     const conflict = await checkEmailExistsAcrossAllRoles(normalizedEmail);
     if (conflict.exists) {
-      return res.status(409).json({ message: `An account with this email already exists as ${conflict.role}` });
+      return res.status(409).json({ message: conflict.message || 'Email already exists.' });
     }
 
     const sa = new SuperAdmin({
@@ -206,12 +206,22 @@ export async function createSuperAdmin(req, res, next) {
 
     await sa.save();
 
+    notificationService.createInAppNotification({
+      recipient: req.user.id,
+      title: 'Super Admin Created',
+      message: `Super Admin ${sa.firstName} ${sa.lastName || ''}`.trim() + ' was created successfully',
+      type: 'success',
+      entityType: 'admin',
+      entityId: sa._id.toString(),
+      link: '/admins'
+    }).catch(err => console.error('Super Admin create notification error:', err));
+
     const out = sa.toObject();
     delete out.password;
     delete out.emailOTP;
     delete out.otpExpires;
 
-    res.status(201).json({ success: true, message: 'Delegated Super Admin created', data: out });
+    res.status(201).json({ success: true, message: 'Super Admin created', data: out });
   } catch (err) { next(err); }
 }
 
@@ -222,26 +232,86 @@ export async function createSuperAdmin(req, res, next) {
  */
 export async function updateSuperAdmin(req, res, next) {
   try {
+    if (req.user.dbRole !== 'root') {
+      return res.status(403).json({ message: 'Forbidden: only the root Super Admin can update Super Admins' });
+    }
+
     const sa = await SuperAdmin.findById(req.params.id);
     if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
     if (sa.role === 'root') {
       return res.status(403).json({ message: 'The root Super Admin cannot be modified here' });
     }
 
-    const updates = { ...req.body };
-    // Never allow role/createdById/password/verification changes through this route.
-    delete updates.password;
-    delete updates.role;
-    delete updates.createdById;
-    delete updates.emailOTP;
-    delete updates.otpExpires;
-    updates.updatedAt = Date.now();
+    const { firstName, lastName, email, password, department, phone, isActive } = req.body;
 
-    const updated = await SuperAdmin
-      .findByIdAndUpdate(req.params.id, updates, { new: true })
-      .select('-password -emailOTP -otpExpires');
+    if (email) {
+      const normEmail = email.trim().toLowerCase();
+      if (normEmail !== sa.email) {
+        const conflict = await checkEmailExistsAcrossAllRoles(normEmail, req.params.id);
+        if (conflict.exists) {
+          return res.status(409).json({ message: conflict.message || 'Email already exists.' });
+        }
+        sa.email = normEmail;
+      }
+    }
 
-    res.json({ success: true, data: updated });
+    if (firstName !== undefined) sa.firstName = firstName.trim();
+    if (lastName !== undefined) sa.lastName = lastName.trim();
+    if (department !== undefined) sa.department = department.trim();
+    if (phone !== undefined) sa.phone = phone.trim();
+    if (isActive !== undefined && typeof isActive === 'boolean') sa.isActive = isActive;
+    if (password && String(password).trim().length >= 6) {
+      sa.password = String(password).trim();
+    }
+    sa.updatedAt = Date.now();
+
+    await sa.save();
+
+    const out = sa.toObject();
+    delete out.password;
+    delete out.emailOTP;
+    delete out.otpExpires;
+
+    res.json({ success: true, message: 'Super Admin updated successfully', data: out });
+  } catch (err) { next(err); }
+}
+
+/**
+ * @desc Toggle delegated Super Admin status (active / inactive)
+ * @route PUT /api/superadmin/superadmins/:id/status
+ * @access Root Super Admin only
+ */
+export async function toggleSuperAdminStatus(req, res, next) {
+  try {
+    if (req.user.dbRole !== 'root') {
+      return res.status(403).json({ message: 'Forbidden: only the root Super Admin can manage Super Admins' });
+    }
+
+    const { isActive } = req.body;
+    if (typeof isActive !== 'boolean') {
+      return res.status(400).json({ message: 'isActive must be a boolean' });
+    }
+
+    const sa = await SuperAdmin.findById(req.params.id);
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role === 'root') {
+      return res.status(403).json({ message: 'The root Super Admin status cannot be changed' });
+    }
+
+    sa.isActive = isActive;
+    sa.updatedAt = Date.now();
+    await sa.save();
+
+    const out = sa.toObject();
+    delete out.password;
+    delete out.emailOTP;
+    delete out.otpExpires;
+
+    res.json({
+      success: true,
+      message: `Super Admin ${isActive ? 'activated' : 'deactivated'} successfully`,
+      data: out
+    });
   } catch (err) { next(err); }
 }
 
@@ -376,7 +446,7 @@ export async function createAdmin(req, res, next) {
     const normalizedEmail = email.trim().toLowerCase();
     const conflict = await checkEmailExistsAcrossAllRoles(normalizedEmail);
     if (conflict.exists) {
-      return res.status(409).json({ message: `An account with this email already exists as ${conflict.role}` });
+      return res.status(409).json({ message: conflict.message || 'Email already exists.' });
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -1430,7 +1500,7 @@ export async function createDsaUser(req, res, next) {
     const normalizedEmail = email.trim().toLowerCase();
     const conflict = await checkEmailExistsAcrossAllRoles(normalizedEmail);
     if (conflict.exists) {
-      return res.status(409).json({ message: `An account with this email already exists as ${conflict.role}` });
+      return res.status(409).json({ message: conflict.message || 'Email already exists.' });
     }
 
     let targetAdminId = adminId || null;

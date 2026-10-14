@@ -21,6 +21,7 @@ const SuperAdminSchema = new mongoose.Schema({
   },
   website: { type: String, default: '' },
   role: { type: String, enum: ['root', 'delegated'], default: 'delegated' },
+  isActive: { type: Boolean, default: true },
 
   // createdById references the root SuperAdmin; null for root itself
   createdById: { type: mongoose.Schema.Types.ObjectId, ref: 'SuperAdmin' },

@@ -36,11 +36,10 @@ export async function checkEmailExistsAcrossAllRoles(email, excludeId = null) {
   }).select('_id role email').lean();
 
   if (sa) {
-    const roleName = sa.role === 'root' ? 'Root Super Admin' : 'Delegated Super Admin';
     return {
       exists: true,
-      role: roleName,
-      message: `An account with this email already exists (${roleName}). Each email can only be registered once across the platform.`
+      role: sa.role === 'root' ? 'Root Super Admin' : 'Super Admin',
+      message: 'Email already exists.'
     };
   }
 
@@ -54,11 +53,10 @@ export async function checkEmailExistsAcrossAllRoles(email, excludeId = null) {
   }).select('_id adminType email').lean();
 
   if (admin) {
-    const roleName = admin.adminType === 'data-viewer' ? 'Data Viewer Admin' : 'Admin';
     return {
       exists: true,
-      role: roleName,
-      message: `An account with this email already exists (${roleName}). Each email can only be registered once across the platform.`
+      role: admin.adminType === 'data-viewer' ? 'Data Viewer Admin' : 'Admin',
+      message: 'Email already exists.'
     };
   }
 
@@ -75,7 +73,7 @@ export async function checkEmailExistsAcrossAllRoles(email, excludeId = null) {
     return {
       exists: true,
       role: 'User',
-      message: `An account with this email already exists (User). Each email can only be registered once across the platform.`
+      message: 'Email already exists.'
     };
   }
 

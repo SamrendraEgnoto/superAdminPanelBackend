@@ -319,6 +319,9 @@ export async function login(req, res, next) {
     if (!isMatch) return res.status(401).json({ message: 'Invalid credentials' });
 
     // Active check
+    if ((role === 'superadmin' || role === 'delegated') && user.isActive === false) {
+      return res.status(403).json({ message: 'Account is deactivated. Contact Root Super Admin.' });
+    }
     if (role === 'admin' && !user.isActive) {
       return res.status(403).json({ message: 'Account is deactivated. Contact Super Admin.' });
     } else if (role === 'user') {

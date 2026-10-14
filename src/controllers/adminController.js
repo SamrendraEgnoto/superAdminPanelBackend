@@ -10,6 +10,7 @@ import bridgeLog from '../utils/bridgeLog.js';
 import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { hashEmail } from '../utils/encryption.js';
+import notificationService from '../utils/notificationService.js';
 
 const normalizePermissions = (perms = []) => {
   const filtered = perms.filter(p => ['create-lead', 'create-sub-users', 'transfer-leads', 'share-leads'].includes(p));
@@ -284,6 +285,11 @@ export async function createUser(req, res, next) {
       targetId: user._id,
       meta: { email: normalizedEmail, createdBy: req.user?.id || '' }
     });
+
+    notificationService.notifyUserCreatedEvent({
+      user,
+      creatorId: req.user.id
+    }).catch(err => console.error('Admin create user notification error:', err));
 
     res.status(201).json({ success: true, data: user.toJSON() });
   } catch (err) {
