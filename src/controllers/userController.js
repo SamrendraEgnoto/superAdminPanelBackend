@@ -6,6 +6,7 @@ import { hashEmail } from '../utils/encryption.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
 import notificationService from '../utils/notificationService.js';
+import { applyProfilePasswordChange, extractOptionalPassword, saveNewPassword } from '../utils/passwordUpdate.js';
 
 const VALID_PERMISSIONS = ['read', 'edit', 'delete'];
 
@@ -38,6 +39,26 @@ export async function getProfile(req, res, next) {
 export async function updateProfile(req, res, next) {
   try {
     const updates = { ...req.body };
+    const pwResult = await applyProfilePasswordChange({
+      Model: User,
+      accountId: req.user.id,
+      updates
+    });
+    if (pwResult.error) {
+      return res.status(pwResult.error.status).json({ message: pwResult.error.message });
+    }
+
+    // Prevent updating sensitive fields
+    delete updates.role;
+    delete updates.adminId;
+    delete updates.createdBy;
+
+    if (pwResult.passwordChanged && Object.keys(updates).length === 0) {
+      const tenantId = (pwResult.account.adminId || pwResult.account.createdBy || '').toString();
+      if (tenantId) await ensureTenantDEK(tenantId).catch(() => null);
+      return res.json({ success: true, data: pwResult.account.toJSON() });
+    }
+
     if (updates.email) {
       const normalizedEmail = updates.email.toLowerCase().trim();
       const uniqueness = await checkEmailExistsAcrossAllRoles(normalizedEmail, req.user.id);
@@ -46,21 +67,15 @@ export async function updateProfile(req, res, next) {
       }
       updates.email = normalizedEmail;
     }
-    
-    // Prevent updating sensitive fields
-    delete updates.password;
-    delete updates.role;
-    delete updates.adminId;
-    delete updates.createdBy;
-    
+
     updates.updatedAt = Date.now();
-    
+
     const user = await User.findByIdAndUpdate(req.user.id, updates, { new: true }).select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
-    
+
     res.json({ success: true, data: user });
-  } catch (err) { 
-    next(err); 
+  } catch (err) {
+    next(err);
   }
 }
 
@@ -200,6 +215,11 @@ export async function createTeamMember(req, res, next) {
 export async function updateTeamMember(req, res, next) {
   try {
     const updates = { ...req.body };
+    const { password: newPassword, error: pwError } = extractOptionalPassword(updates);
+    if (pwError) {
+      return res.status(pwError.status).json({ message: pwError.message });
+    }
+
     if (updates.email) {
       const normalizedEmail = updates.email.toLowerCase().trim();
       const uniqueness = await checkEmailExistsAcrossAllRoles(normalizedEmail, req.params.id);
@@ -208,28 +228,32 @@ export async function updateTeamMember(req, res, next) {
       }
       updates.email = normalizedEmail;
     }
-    
+
     // Prevent updating sensitive fields
-    delete updates.password;
     delete updates.role;
     delete updates.adminId;
     delete updates.createdBy;
-    
+
     updates.updatedAt = Date.now();
-    
-    const user = await User.findOneAndUpdate(
+
+    let user = await User.findOneAndUpdate(
       { _id: req.params.id },
       updates,
       { new: true }
     ).select('-password');
-    
+
     if (!user) {
       return res.status(404).json({ message: 'User not found or unauthorized' });
     }
-    
-    res.json({ success: true, data: user });
-  } catch (err) { 
-    next(err); 
+
+    if (newPassword) {
+      const savedUser = await saveNewPassword(User, req.params.id, newPassword);
+      if (savedUser) user = savedUser;
+    }
+
+    res.json({ success: true, data: typeof user.toJSON === 'function' ? user.toJSON() : user });
+  } catch (err) {
+    next(err);
   }
 }
 

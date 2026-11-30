@@ -11,6 +11,7 @@ import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { hashEmail } from '../utils/encryption.js';
 import notificationService from '../utils/notificationService.js';
+import { applyProfilePasswordChange, extractOptionalPassword, saveNewPassword } from '../utils/passwordUpdate.js';
 
 const normalizePermissions = (perms = []) => {
   const filtered = perms.filter(p => ['create-lead', 'create-sub-users', 'transfer-leads', 'share-leads'].includes(p));
@@ -56,6 +57,24 @@ export async function getProfile(req, res, next) {
 export async function updateProfile(req, res, next) {
   try {
     const updates = { ...req.body };
+    const pwResult = await applyProfilePasswordChange({
+      Model: Admin,
+      accountId: req.user.id,
+      updates
+    });
+    if (pwResult.error) {
+      return res.status(pwResult.error.status).json({ message: pwResult.error.message });
+    }
+
+    delete updates.role;
+    delete updates.createdById;
+    delete updates.wrappedDataKey;
+
+    if (pwResult.passwordChanged && Object.keys(updates).length === 0) {
+      await ensureTenantDEK(req.user.id).catch(() => null);
+      return res.json({ success: true, data: pwResult.account.toJSON() });
+    }
+
     if (updates.email) {
       const normalizedEmail = updates.email.toLowerCase().trim();
       const uniqueness = await checkEmailExistsAcrossAllRoles(normalizedEmail, req.user.id);
@@ -64,12 +83,9 @@ export async function updateProfile(req, res, next) {
       }
       updates.email = normalizedEmail;
     }
-    delete updates.password;
-    delete updates.role;
-    delete updates.createdById;
-    delete updates.wrappedDataKey;
     updates.updatedAt = Date.now();
     const admin = await Admin.findByIdAndUpdate(req.user.id, updates, { new: true });
+    if (!admin) return res.status(404).json({ message: 'Profile not found' });
     res.json({ success: true, data: admin });
   } catch (err) {
     next(err);
@@ -300,9 +316,11 @@ export async function createUser(req, res, next) {
 // PUT /api/admin/users/:id
 export async function updateUser(req, res, next) {
   try {
-    const { firstName, lastName, email, password } = req.body;
     const updates = { ...req.body };
-    delete updates.password;
+    const { password: newPassword, error: pwError } = extractOptionalPassword(updates);
+    if (pwError) {
+      return res.status(pwError.status).json({ message: pwError.message });
+    }
 
     if (updates.email) {
       const normalizedEmail = updates.email.trim().toLowerCase();
@@ -315,8 +333,14 @@ export async function updateUser(req, res, next) {
     }
 
     await ensureTenantDEK(req.user.id).catch(() => null);
-    const user = await User.findByIdAndUpdate(req.params.id, updates, { new: true });
+    let user = await User.findByIdAndUpdate(req.params.id, updates, { new: true });
     if (!user) return res.status(404).json({ message: 'User not found' });
+
+    if (newPassword) {
+      const savedUser = await saveNewPassword(User, req.params.id, newPassword);
+      if (savedUser) user = savedUser;
+    }
+
     await recordAudit({
       req,
       action: 'user.update',

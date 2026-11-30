@@ -12,6 +12,7 @@ import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { hashEmail } from '../utils/encryption.js';
 import notificationService from '../utils/notificationService.js';
+import { applyProfilePasswordChange, extractOptionalPassword, saveNewPassword } from '../utils/passwordUpdate.js';
 // ############################## code for super admin #########################
 
 const getSuperAdminChain = async (superAdminId) => {
@@ -102,11 +103,24 @@ export async function getProfile(req, res, next) {
 export async function updateProfile(req, res, next) {
   try {
     const updates = { ...req.body };
-    delete updates.password;
+    const pwResult = await applyProfilePasswordChange({
+      Model: SuperAdmin,
+      accountId: req.user.id,
+      updates
+    });
+    if (pwResult.error) {
+      return res.status(pwResult.error.status).json({ message: pwResult.error.message });
+    }
+
     delete updates.role;
     delete updates.createdBy;
     delete updates.emailOTP;
     delete updates.otpExpires;
+
+    if (pwResult.passwordChanged && Object.keys(updates).length === 0) {
+      return res.json({ success: true, data: pwResult.account.toJSON() });
+    }
+
     updates.updatedAt = Date.now();
 
     if (updates.email) {
@@ -1014,6 +1028,10 @@ export async function updateAdmin(req, res, next) {
     }
 
     const updates = { ...req.body };
+    const { password: newPassword, error: pwError } = extractOptionalPassword(updates);
+    if (pwError) {
+      return res.status(pwError.status).json({ message: pwError.message });
+    }
     if (updates.email) updates.email = updates.email.toLowerCase();
 
     // SaaS Enhancement: Sync userLimit if plan is changed in a regular update
@@ -1026,8 +1044,13 @@ export async function updateAdmin(req, res, next) {
       }
     }
 
-    const admin = await Admin.findByIdAndUpdate(req.params.id, { ...updates, createdById: req.user.id }, { new: true }).select('-password');
+    let admin = await Admin.findByIdAndUpdate(req.params.id, { ...updates, createdById: req.user.id }, { new: true }).select('-password');
     if (!admin) return res.status(404).json({ message: 'Admin not found' });
+
+    if (newPassword) {
+      const savedAdmin = await saveNewPassword(Admin, req.params.id, newPassword);
+      if (savedAdmin) admin = savedAdmin;
+    }
 
     // Log plan/role change (compare against the pre-update values)
     const hadPlanChange = updates.plan && existing.plan !== updates.plan;
@@ -1035,7 +1058,7 @@ export async function updateAdmin(req, res, next) {
     if (hadPlanChange || hadRoleChange) {
       await logAction('role_changed', 'admin', admin._id, req);
     }
-    res.json(admin);
+    res.json(typeof admin.toJSON === 'function' ? admin.toJSON() : admin);
   } catch (err) { next(err); }
 }
 
@@ -1577,13 +1600,20 @@ export async function updateDsaUser(req, res, next) {
     }
 
     const updates = { ...req.body };
-    delete updates.password;   // use a separate change-password flow
+    const { password: newPassword, error: pwError } = extractOptionalPassword(updates);
+    if (pwError) {
+      return res.status(pwError.status).json({ message: pwError.message });
+    }
     delete updates.adminId;    // prevent re-parenting
     delete updates.createdBy;
     updates.updatedAt = Date.now();
 
-    const updated = await User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-password');
-    res.json({ success: true, data: updated });
+    let updated = await User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-password');
+    if (newPassword) {
+      const savedUser = await saveNewPassword(User, req.params.id, newPassword);
+      if (savedUser) updated = savedUser;
+    }
+    res.json({ success: true, data: typeof updated?.toJSON === 'function' ? updated.toJSON() : updated });
   } catch (err) { next(err); }
 }
 
