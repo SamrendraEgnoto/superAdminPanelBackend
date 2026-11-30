@@ -730,6 +730,12 @@ export async function retryProvision(req, res, next) {
     next(err);
   }
 }
+const getEstimatorBaseUrl = () =>
+  (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com/vmgEstimatorStaging').replace(/\/+$/, '');
+
+const buildAdminIframeSnippet = (subdomain, key) =>
+  `<iframe src="${getEstimatorBaseUrl()}/?tenant=${encodeURIComponent(subdomain)}&key=${encodeURIComponent(key)}" width="100%" height="850px" frameborder="0" style="border:0; width:100%; height:850px; min-height:850px; border-radius:12px; box-shadow:0 4px 20px rgba(0,0,0,0.08);" allow="fullscreen; clipboard-read; clipboard-write" loading="lazy"></iframe>`;
+
 /**
  * @desc List an admin's embed keys
  * @route GET /api/superadmin/admins/:id/embed-keys
@@ -748,14 +754,11 @@ export async function listAdminEmbedKeys(req, res, next) {
       return res.status(403).json({ message: 'Access denied. You can only manage admins you created.' });
     }
 
-    const baseUrl = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com').replace(/\/+$/, '');
-    const cleanBase = baseUrl.endsWith('/estimator-ai') ? baseUrl : `${baseUrl}/estimator-ai`;
-
     const keys = (admin.embedKeys || []).map((k) => {
       const isExpired = k.expiresAt && new Date(k.expiresAt) < new Date();
       const isRevoked = Boolean(k.revokedAt);
       const active = !isRevoked && !isExpired;
-      const iframeSnippet = `<iframe src="${cleanBase}/?tenant=${encodeURIComponent(admin.subdomain)}&key=${encodeURIComponent(k.key)}" width="100%" height="850px" frameborder="0" style="border:0; width:100%; height:850px; min-height:850px; border-radius:12px; box-shadow:0 4px 20px rgba(0,0,0,0.08);" allow="fullscreen; clipboard-read; clipboard-write" loading="lazy"></iframe>`;
+      const iframeSnippet = buildAdminIframeSnippet(admin.subdomain, k.key);
 
       return {
         key: k.key,
@@ -840,9 +843,7 @@ export async function generateEmbedKey(req, res, next) {
       metadata: { keyPrefix: key.slice(0, 20), scope }
     });
 
-    const baseUrl = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com').replace(/\/+$/, '');
-    const cleanBase = baseUrl.endsWith('/estimator-ai') ? baseUrl : `${baseUrl}/estimator-ai`;
-    const iframeSnippet = `<iframe src="${cleanBase}/?tenant=${encodeURIComponent(admin.subdomain)}&key=${encodeURIComponent(key)}" width="100%" height="850px" frameborder="0" style="border:0; width:100%; height:850px; min-height:850px; border-radius:12px; box-shadow:0 4px 20px rgba(0,0,0,0.08);" allow="fullscreen; clipboard-read; clipboard-write" loading="lazy"></iframe>`;
+    const iframeSnippet = buildAdminIframeSnippet(admin.subdomain, key);
 
     res.status(201).json({
       success: true,
@@ -916,9 +917,7 @@ export async function rotateEmbedKey(req, res, next) {
       metadata: { oldKeyPrefix: key.slice(0, 20), newKeyPrefix: newKey.slice(0, 20) }
     });
 
-    const baseUrl = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com').replace(/\/+$/, '');
-    const cleanBase = baseUrl.endsWith('/estimator-ai') ? baseUrl : `${baseUrl}/estimator-ai`;
-    const iframeSnippet = `<iframe src="${cleanBase}/?tenant=${encodeURIComponent(admin.subdomain)}&key=${encodeURIComponent(newKey)}" width="100%" height="850px" frameborder="0" style="border:0; width:100%; height:850px; min-height:850px; border-radius:12px; box-shadow:0 4px 20px rgba(0,0,0,0.08);" allow="fullscreen; clipboard-read; clipboard-write" loading="lazy"></iframe>`;
+    const iframeSnippet = buildAdminIframeSnippet(admin.subdomain, newKey);
 
     res.json({
       success: true,
@@ -1330,7 +1329,7 @@ export async function generateMyEmbedKey(req, res, next) {
       metadata: { keyPrefix: key.slice(0, 30), scope }
     });
 
-    const estimatorBase = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com/estimator-ai').replace(/\/+$/, '');
+    const estimatorBase = getEstimatorBaseUrl();
 
     // Return the full key ONCE — it is never retrievable again
     res.status(201).json({

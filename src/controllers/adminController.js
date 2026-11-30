@@ -732,7 +732,7 @@ export async function generateMyEmbedKey(req, res, next) {
       meta: { keyPrefix: key.slice(0, 30), scope }
     });
 
-    const estimatorBase = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com/estimator-ai').replace(/\/+$/, '');
+    const estimatorBase = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com/vmgEstimatorStaging').replace(/\/+$/, '');
 
     res.status(201).json({
       success: true,

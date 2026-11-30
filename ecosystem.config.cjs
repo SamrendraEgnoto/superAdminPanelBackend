@@ -33,7 +33,7 @@ module.exports = {
         VAULT_SKIP_VERIFY: process.env.VAULT_SKIP_VERIFY || "true",
         KMS_MODE: process.env.KMS_MODE || "vault",
         ESTIMATOR_NODE_URL: process.env.ESTIMATOR_NODE_URL || "http://localhost:5568",
-        ESTIMATOR_BASE_URL: process.env.ESTIMATOR_BASE_URL || "https://gripestimator.com/estimator-ai",
+        ESTIMATOR_BASE_URL: process.env.ESTIMATOR_BASE_URL || "https://gripestimator.com/vmgEstimatorStaging",
         BRIDGE_API_KEY: "bridge-shared-key-secret",
         INTERNAL_SERVICE_SECRET: "c1b3f7a9e2d4c6f8a0b1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3"
       },
@@ -41,7 +41,7 @@ module.exports = {
         NODE_ENV: "production",
         PORT: process.env.PORT || 5001,
         MONGO_URI: process.env.MONGO_URI || "mongodb+srv://egnotodevteam_db_user:aCK6dZ56v9f3UFZm@cluster0.23272wr.mongodb.net/Estimator_Manager?retryWrites=true&w=majority",
-        ESTIMATOR_BASE_URL: process.env.ESTIMATOR_BASE_URL || "https://gripestimator.com/estimator-ai",
+        ESTIMATOR_BASE_URL: process.env.ESTIMATOR_BASE_URL || "https://gripestimator.com/vmgEstimatorStaging",
         INTERNAL_SERVICE_SECRET: "c1b3f7a9e2d4c6f8a0b1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3"
       }
     }
