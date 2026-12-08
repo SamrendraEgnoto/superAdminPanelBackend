@@ -4,7 +4,7 @@ import SuperAdmin from '../models/SuperAdmin.js';
 import Admin from '../models/Admin.js';
 import User from '../models/User.js';
 import OTP from '../models/Otp.js';
-import nodemailer from 'nodemailer';
+import { sendMail } from '../utils/mailer.js';
 import { hashEmail, legacyHashEmail } from '../utils/encryption.js';
 import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
@@ -24,13 +24,23 @@ const findUserByEmail = async (email) => {
   });
 };
 
-// Helper to find account by email
+// Helper to find account by email across all roles and email hash variants
 const findAccountByEmail = async (email) => {
-  const normalized = email.toLowerCase();
-  const byEmail = await SuperAdmin.findOne({ email: normalized });
+  const normalized = String(email || '').toLowerCase().trim();
+  if (!normalized) return null;
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const byEmail = await SuperAdmin.findOne({ email: { $regex: `^${escaped}$`, $options: 'i' } });
   if (byEmail) return byEmail;
-  const byHash = await Admin.findOne({ emailHash: hashEmail(normalized) });
-  if (byHash) return byHash;
+
+  const hashes = [hashEmail(normalized), legacyHashEmail(normalized)].filter(Boolean);
+  const byAdmin = await Admin.findOne({
+    $or: [
+      { emailHash: { $in: hashes } },
+      { email: normalized }
+    ]
+  });
+  if (byAdmin) return byAdmin;
+
   return findUserByEmail(normalized);
 };
 
@@ -38,28 +48,19 @@ const findAccountByEmail = async (email) => {
 const findAccountByEmailAndRole = async (email, role) => {
   const normalized = email.toLowerCase();
   if (role === 'root' || role === 'superadmin') return SuperAdmin.findOne({ email: normalized });
-  if (role === 'admin') return Admin.findOne({ emailHash: hashEmail(normalized) });
+  if (role === 'admin') return Admin.findOne({ emailHash: { $in: [hashEmail(normalized), legacyHashEmail(normalized)].filter(Boolean) } });
   return findUserByEmail(normalized);
 };
 
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 
 // =================== MAILER ===================
-const smtpPort = Number(process.env.EMAIL_PORT) || 587;
-const transporter = nodemailer.createTransport({
-  host: process.env.EMAIL_HOST,
-  port: smtpPort,
-  secure: smtpPort === 465,
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS
-  }
-});
+const mailerFrom = () => `"Egnoto App" <${process.env.EMAIL_FROM || process.env.EMAIL_USER}>`;
 
 // Helper to send OTP
 async function sendOtpEmail(email, otp) {
-  await transporter.sendMail({
-    from: `"Egnoto App" <${process.env.EMAIL_USER}>`,
+  await sendMail({
+    from: mailerFrom(),
     to: email,
     subject: 'Your OTP Code',
     text: `Your OTP code is ${otp}. It expires in 10 minutes.`,
@@ -67,8 +68,8 @@ async function sendOtpEmail(email, otp) {
 }
 
 async function sendPasswordResetEmail(email, otp) {
-  await transporter.sendMail({
-    from: `"Egnoto App" <${process.env.EMAIL_USER}>`,
+  await sendMail({
+    from: mailerFrom(),
     to: email,
     subject: 'Password Reset - OTP Code',
     html: `
@@ -421,6 +422,11 @@ export async function forgotPassword(req, res, next) {
       purpose: 'password-reset'
     });
 
+    const tenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (tenantId) await ensureTenantDEK(tenantId).catch(() => null);
+    const recipient = user.getEmail ? user.getEmail() : user.email;
+    const targetEmail = recipient && !recipient.includes('[encrypted]') ? recipient : normalizedEmail;
+
     try {
       user.emailOTP = otp;
       user.otpExpires = new Date(Date.now() + 10 * 60 * 1000);
@@ -429,16 +435,15 @@ export async function forgotPassword(req, res, next) {
       // non-critical
     }
 
-    const tenantId = (user.adminId || user.createdBy || user._id || '').toString();
-    if (tenantId) await ensureTenantDEK(tenantId).catch(() => null);
-    const recipient = user.getEmail ? user.getEmail() : user.email;
-    const targetEmail = recipient && !recipient.includes('[encrypted]') ? recipient : normalizedEmail;
-
     try {
       await sendPasswordResetEmail(targetEmail, otp);
     } catch (mailErr) {
       console.error('Failed to send password reset email:', mailErr.message || mailErr);
-      try { await sendOtpEmail(targetEmail, otp); } catch (_) {}
+      try {
+        await sendOtpEmail(targetEmail, otp);
+      } catch (fallbackErr) {
+        console.error('Fallback password reset OTP email also failed:', fallbackErr.message || fallbackErr);
+      }
     }
 
     res.json({ success: true, message: 'If an account exists for this email, an OTP has been sent.' });
@@ -471,12 +476,13 @@ export async function resetPassword(req, res, next) {
       return res.status(429).json({ message: 'Too many failed attempts. Please request a new OTP.' });
     }
 
-    // Find user account (cross-model)
-    let user = await SuperAdmin.findOne({ email: normalizedEmail });
-    if (!user) user = await Admin.findOne({ emailHash: hashEmail(normalizedEmail) });
-    if (!user) user = await findUserByEmail(normalizedEmail);
+    // Find user account (cross-model, including legacy emailHash)
+    const user = await findAccountByEmail(normalizedEmail);
 
     if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const resetTenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (resetTenantId) await ensureTenantDEK(resetTenantId).catch(() => null);
 
     if (user.emailOTP && String(user.emailOTP) !== otpStr) {
       otpRecord.attempts += 1;
