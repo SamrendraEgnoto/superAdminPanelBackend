@@ -1,4 +1,5 @@
 import Settings from '../models/Settings.js';
+import { createTransporter, sendMail, verifyTransporter } from '../utils/mailer.js';
 
 /**
  * Get settings for the current user or global settings
@@ -48,5 +49,73 @@ export const updateSettings = async (req, res, next) => {
     });
   } catch (error) {
     next(error);
+  }
+};
+
+/**
+ * Verify SMTP settings and optionally send a test email
+ * @route POST /api/settings/test-email
+ */
+export const testEmailSettings = async (req, res) => {
+  const userId = req.user.id;
+  const settings = await Settings.findOne({ userId });
+  const integration = settings?.integration || {};
+  const hasCustom = Boolean(integration.smtpHost && integration.smtpUser && integration.smtpPassword);
+
+  const transporter = hasCustom
+    ? createTransporter({
+        host: integration.smtpHost,
+        port: integration.smtpPort || 587,
+        user: integration.smtpUser,
+        pass: integration.smtpPassword
+      })
+    : undefined;
+
+  try {
+    await verifyTransporter(transporter);
+
+    const recipient = (req.body?.to || req.user?.email || '').trim();
+    let emailSent = false;
+    if (req.body?.sendTest === true && recipient && recipient.includes('@')) {
+      await sendMail({
+        to: recipient,
+        subject: 'Grip Estimator — Email Configuration Test',
+        text: 'Your SMTP email configuration is verified and working properly.',
+        html: '<p>Your SMTP email configuration is <strong>verified</strong> and working properly.</p>',
+        from: hasCustom ? (integration.fromAddress || integration.smtpUser) : undefined,
+        transporter
+      });
+      emailSent = true;
+    }
+
+    if (settings && hasCustom) {
+      await Settings.findOneAndUpdate(
+        { userId },
+        { $set: { 'integration.isVerified': true } }
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      mode: hasCustom ? 'custom_smtp' : 'system_default',
+      verified: true,
+      emailSent,
+      message: emailSent
+        ? `SMTP verified and test email sent to ${recipient}`
+        : 'SMTP connection and credentials verified successfully'
+    });
+  } catch (error) {
+    if (settings && hasCustom) {
+      await Settings.findOneAndUpdate(
+        { userId },
+        { $set: { 'integration.isVerified': false } }
+      ).catch(() => null);
+    }
+    return res.status(400).json({
+      success: false,
+      mode: hasCustom ? 'custom_smtp' : 'system_default',
+      verified: false,
+      message: `SMTP verification failed: ${error.message}`
+    });
   }
 };

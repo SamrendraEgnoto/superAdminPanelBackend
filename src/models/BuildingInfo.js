@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { encryptField, decryptField, hashEmail } from '../utils/encryption.js';
-import { getTenantDEK, ensureTenantDEK, getAllCachedDEKs } from '../services/tenantCrypto.js';
+import { getTenantDEK, ensureTenantDEK } from '../services/tenantCrypto.js';
 
 // Helper: get admin or super admin ID string for encryption key derivation
 const getAdminIdString = (doc) => {
@@ -45,6 +45,9 @@ const BuildingInfoSchema = new mongoose.Schema({
   consentGiven: { type: Boolean },
   consentTimestamp: { type: Date },
   consentTextVersion: { type: String },
+  // CCPA/CPRA "Do Not Sell or Share My Personal Information" opt-out state
+  doNotSellOrShare: { type: Boolean, default: false },
+  optOutTimestamp: { type: Date },
   permissionLevel: { type: String, default: 'read' },
   assignedUsers: [{
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -83,13 +86,7 @@ const resolveFieldDecrypted = (val, adminId) => {
     if (decrypted) return decrypted;
   }
 
-  // Try all cached DEKs if specific tenant key didn't match (for cross-tenant/DSA leads)
-  const cachedDeks = getAllCachedDEKs();
-  for (const cDek of cachedDeks) {
-    const decrypted = decryptField(val, cDek);
-    if (decrypted) return decrypted;
-  }
-
+  // Strictly scoped to the owning tenant's DEK (no cross-tenant DEK fallback)
   const legacy = decryptField(val);
   if (legacy) return legacy;
 

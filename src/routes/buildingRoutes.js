@@ -3,6 +3,7 @@ import express from "express";
 import {createBuilding,getBuildings,assignUsersToBuilding,updateUserPermission,distributeLeads,updateBuilding,deleteBuilding,removeAssignedUser,updateStatus,getBuilding,createPublicBuilding} from "../controllers/buildingController.js";
 import { authenticateJWT } from "../middlewares/auth.js";
 import { allowRoles } from "../middlewares/roles.js";
+import embedKeyAuth from "../middlewares/embedKeyAuth.js";
 import { tenantPasskeyContext } from "../middlewares/tenantPasskeyContext.js";
 
 const router = express.Router();
@@ -11,8 +12,8 @@ const router = express.Router();
 // so pre('save') hooks can unwrap the tenant DEK for PII encryption.
 router.use(tenantPasskeyContext);
 
-// Public route for Estimator (No Auth)
-router.post("/public/create", createPublicBuilding);
+// Public route for Estimator — strictly authenticated via X-Embed-Key or short-lived etk.* session token
+router.post("/public/create", embedKeyAuth, createPublicBuilding);
 
 // CRUD for leads
 router.post("/", authenticateJWT, allowRoles(["admin", "superadmin", "user"]), createBuilding);

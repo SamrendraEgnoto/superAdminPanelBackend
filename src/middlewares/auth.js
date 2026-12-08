@@ -3,8 +3,12 @@ import jwt from 'jsonwebtoken';
 import SuperAdmin from '../models/SuperAdmin.js';
 import Admin from '../models/Admin.js';
 import User from '../models/User.js';
+import { ensureTenantDEK } from '../services/tenantCrypto.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'secret';
+const JWT_SECRET = process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'dev-insecure-jwt-secret');
+if (!JWT_SECRET || JWT_SECRET === 'secret') {
+  console.error('[SECURITY] JWT_SECRET is missing or uses an unsafe default in production.');
+}
 
 export async function authenticateJWT(req, res, next) {
   const authHeader = req.headers.authorization;
@@ -68,6 +72,12 @@ export async function authenticateJWT(req, res, next) {
           }
         }
       }
+    }
+
+    // Backend-managed encryption: warm tenant DEK via KMS/Vault before synchronous getters
+    const dekTenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (dekTenantId) {
+      await ensureTenantDEK(dekTenantId).catch(() => null);
     }
 
     req.user = {

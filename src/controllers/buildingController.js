@@ -7,7 +7,6 @@ import SuperAdmin from '../models/SuperAdmin.js';
 import notificationService from '../utils/notificationService.js';
 import { allowRoles } from '../middlewares/roles.js';
 import { buildCustomerRightsLink } from '../utils/customerToken.js';
-import { resolveEmbedKey } from '../middlewares/embedKeyAuth.js';
 import { ensureTenantDEK } from '../services/tenantCrypto.js';
 
 // ############################ HELPERS ############################
@@ -179,87 +178,33 @@ export async function createPublicBuilding(req, res, next) {
       });
     }
 
-    // Extract tenant identifier / embed key from all possible locations
-    const keyCandidate =
-      (req.headers && req.headers['x-embed-key']) ||
-      (req.headers && req.headers['x-tenant-key']) ||
-      (req.headers && req.headers['x-tenant-id']) ||
-      (req.headers && req.headers['x-admin-id']) ||
-      (req.headers && req.headers['tenant-id']) ||
-      (req.headers && req.headers['tenant']) ||
-      req.body.key ||
-      req.body.tenant ||
-      req.body.tenantId ||
-      req.body.tenant_id ||
-      req.body.tenantKey ||
-      req.body.tenant_key ||
-      req.body.adminId ||
-      req.body.admin_id ||
-      req.body.managedByAdmin ||
-      req.body.superAdminId ||
-      req.body.super_admin_id ||
-      req.body.embedKey ||
-      req.body.embed_key ||
-      req.body.attributes?.tenant ||
-      req.body.attributes?.tenantId ||
-      req.body.attributes?.tenant_id ||
-      req.body.attributes?.embedKey ||
-      req.body.attributes?.embed_key ||
-      req.body.attributes?.key ||
-      req.body.userInfo?.tenant ||
-      req.body.userInfo?.tenantId ||
-      req.body.userInfo?.tenant_id ||
-      req.body.userInfo?.embedKey ||
-      req.body.userInfo?.key ||
-      req.query.key ||
-      req.query.tenant ||
-      req.query.tenantId ||
-      req.query.tenant_id ||
-      req.query.embedKey ||
-      req.query.embed_key;
-
-    let managedByAdmin = null;
-    let managedBySuperAdmin = null;
-
-    if (keyCandidate) {
-      const keyStr = String(keyCandidate).trim();
-      const resolved = await resolveEmbedKey(keyStr).catch(() => null);
-      if (resolved && resolved.valid) {
-        if (resolved.isSuperAdmin) {
-          managedBySuperAdmin = resolved.superAdminId;
-        } else {
-          managedByAdmin = resolved.adminId;
-          const owningAdmin = await Admin.findById(resolved.adminId).select('createdById createdBy');
-          managedBySuperAdmin = owningAdmin?.createdById || owningAdmin?.createdBy || null;
-        }
-      } else if (/^[0-9a-f]{24}$/i.test(keyStr)) {
-        // Direct ObjectId fallback: Check SuperAdmin first, then Admin
-        const sa = await SuperAdmin.findById(keyStr).select('_id');
-        if (sa) {
-          managedBySuperAdmin = sa._id;
-        } else {
-          const adm = await Admin.findById(keyStr).select('_id createdById createdBy');
-          if (adm) {
-            managedByAdmin = adm._id;
-            managedBySuperAdmin = adm.createdById || adm.createdBy || null;
-          }
-        }
-      } else {
-        // Fallback: Match by subdomain (e.g. "abc", "nikhil-dev")
-        const adm = await Admin.findOne({ subdomain: keyStr.toLowerCase() }).select('_id createdById createdBy');
-        if (adm) {
-          managedByAdmin = adm._id;
-          managedBySuperAdmin = adm.createdById || adm.createdBy || null;
-        }
-      }
-    }
-
-    // Ensure either managedByAdmin or managedBySuperAdmin was identified
-    if (!managedByAdmin && !managedBySuperAdmin) {
+    if (req.body?.consentGiven !== true) {
       return res.status(400).json({
         success: false,
-        message: 'Valid X-Embed-Key or tenant identifier is required to attribute this lead.'
+        message: 'Explicit end-user privacy consent (consentGiven=true) is required.'
       });
+    }
+
+    if (!req.adminId && !req.superAdminId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Valid embed authentication is required to submit a lead.'
+      });
+    }
+
+    const scope = req.embedKeyScope || 'create-lead-only';
+    if (scope !== 'create-lead-only') {
+      return res.status(403).json({
+        success: false,
+        message: 'Embed key scope does not allow lead creation.'
+      });
+    }
+
+    const managedByAdmin = req.adminId || null;
+    let managedBySuperAdmin = req.superAdminId || null;
+    if (!managedBySuperAdmin && managedByAdmin) {
+      const owningAdmin = await Admin.findById(managedByAdmin).select('createdById createdBy');
+      managedBySuperAdmin = owningAdmin?.createdById || owningAdmin?.createdBy || null;
     }
 
     // Warm tenant DEK for encryption pre('save')

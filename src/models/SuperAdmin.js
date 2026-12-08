@@ -35,6 +35,8 @@ const SuperAdminSchema = new mongoose.Schema({
   // Delegated Super Admins embed the 3D Estimator on their OWN website.
   // Their embed keys live here — NOT on an Admin document.
   subdomain: { type: String, unique: true, sparse: true },
+  estimatorPageUrl: { type: String, default: '' },
+  allowedOrigins: [{ type: String }],
   embedKeys: [{
     key: { type: String, required: true },
     createdAt: { type: Date, default: Date.now },

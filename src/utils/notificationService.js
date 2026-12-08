@@ -3,6 +3,7 @@ import Settings from '../models/Settings.js';
 import Admin from '../models/Admin.js';
 import SuperAdmin from '../models/SuperAdmin.js';
 import Notification from '../models/Notification.js';
+import { ensureTenantDEK } from '../services/tenantCrypto.js';
 
 /**
  * Notification Service
@@ -84,10 +85,13 @@ class NotificationService {
       let targetAdmin = null;
       if (adminId) {
         try {
-          if (admin && admin.email) {
+          if (admin && admin.email && admin.wrappedDataKey !== undefined) {
             targetAdmin = admin;
           } else {
-            targetAdmin = await Admin.findById(adminId).select('_id email firstName companyName createdById createdBy');
+            targetAdmin = await Admin.findById(adminId).select('_id email wrappedDataKey firstName companyName createdById createdBy');
+          }
+          if (targetAdmin) {
+            await ensureTenantDEK(targetAdmin._id.toString()).catch(() => null);
           }
         } catch (e) {}
       }
@@ -101,9 +105,12 @@ class NotificationService {
       if (superAdminId) {
         try {
           const saId = superAdmin?._id || superAdminId;
-          const sa = (superAdmin && superAdmin.role) ? superAdmin : await SuperAdmin.findById(saId).select('_id role email');
+          const sa = (superAdmin && superAdmin.role)
+            ? superAdmin
+            : await SuperAdmin.findById(saId).select('_id role email wrappedDataKey');
           if (sa && sa.role === 'delegated') {
             targetDSA = sa;
+            await ensureTenantDEK(sa._id.toString()).catch(() => null);
           }
         } catch (e) {}
       }
@@ -224,20 +231,24 @@ class NotificationService {
   }
 
   /**
-   * Helper to get a transporter for a specific user/admin
+   * Helper to get a transporter + optional custom fromAddress for a specific user/admin
    */
   async getTransporterForUser(userId) {
+    if (!userId) return null;
     try {
-      let settings = await Settings.findOne({ userId });
+      const settings = await Settings.findOne({ userId });
 
-      if (settings?.integration?.smtpHost && settings?.integration?.smtpUser) {
+      if (settings?.integration?.smtpHost && settings?.integration?.smtpUser && settings?.integration?.smtpPassword) {
         console.log(`Using custom SMTP integration for: ${settings.integration.smtpUser}`);
-        return createTransporter({
-          host: settings.integration.smtpHost,
-          port: settings.integration.smtpPort || 587,
-          user: settings.integration.smtpUser,
-          pass: settings.integration.smtpPassword
-        });
+        return {
+          transporter: createTransporter({
+            host: settings.integration.smtpHost,
+            port: settings.integration.smtpPort || 587,
+            user: settings.integration.smtpUser,
+            pass: settings.integration.smtpPassword
+          }),
+          fromAddress: settings.integration.fromAddress || settings.integration.smtpUser
+        };
       }
     } catch (err) {
       console.warn('Could not load custom SMTP, falling back to default:', err.message);
@@ -249,23 +260,41 @@ class NotificationService {
    * Specifically for new lead alerts via email
    */
   async notifyNewLead(user, lead) {
-    const settings = await Settings.findOne({ userId: user.id || user._id });
-    const isEnabled = settings ? settings.notifications.newLeadAlerts : true;
-    if (!isEnabled) return;
+    const ownerId = user._id || user.id;
+    const settings = ownerId ? await Settings.findOne({ userId: ownerId }) : null;
+    const emailEnabled = settings ? settings.notifications?.emailNotifications !== false : true;
+    const leadAlertsEnabled = settings ? settings.notifications?.newLeadAlerts !== false : true;
+    if (!emailEnabled || !leadAlertsEnabled) return;
 
-    let adminId = user.adminId;
-    const dynamicTransporter = await this.getTransporterForUser(adminId);
+    const settingsOwnerId = ownerId || user.adminId;
+    const customSmtp = await this.getTransporterForUser(settingsOwnerId);
 
-    const leadName = lead.userInfo?.firstName 
-      ? `${lead.userInfo.firstName} ${lead.userInfo.lastName || ''}`.trim()
-      : (lead.customerName || lead.name || 'N/A');
+    const tenantId = (lead.managedByAdmin || ownerId || '').toString();
+    if (tenantId) {
+      await ensureTenantDEK(tenantId).catch(() => null);
+    }
+
+    const recipientEmail = user.getEmail ? user.getEmail() : user.email;
+    if (!recipientEmail || !String(recipientEmail).includes('@') || String(recipientEmail).includes('[encrypted]')) {
+      console.warn('[NotificationService] Skipping lead alert email: recipient email unavailable or encrypted.');
+      return;
+    }
+
+    const first = lead.getFirstName ? lead.getFirstName() : (lead.userInfo?.firstName || '');
+    const last = lead.getLastName ? lead.getLastName() : (lead.userInfo?.lastName || '');
+    const leadEmail = lead.getEmail ? lead.getEmail() : (lead.userInfo?.email || lead.email || 'N/A');
+    const cleanFirst = first && !String(first).startsWith('gcm:') ? first : '';
+    const cleanLast = last && !String(last).startsWith('gcm:') ? last : '';
+    const cleanLeadEmail = leadEmail && !String(leadEmail).startsWith('gcm:') && !String(leadEmail).includes('[encrypted]') ? leadEmail : 'N/A';
+
+    const leadName = `${cleanFirst} ${cleanLast}`.trim() || lead.customerName || lead.name || 'N/A';
 
     const html = `
       <h3>New Lead Arrived</h3>
       <p>A new lead has arrived in your portal:</p>
       <ul>
         <li><strong>Lead Name:</strong> ${leadName}</li>
-        <li><strong>Email:</strong> ${lead.userInfo?.email || lead.email || 'N/A'}</li>
+        <li><strong>Email:</strong> ${cleanLeadEmail}</li>
         <li><strong>Building Type:</strong> ${lead.buildingType || 'N/A'}</li>
       </ul>
       <p>Login to your dashboard to view more details.</p>
@@ -273,21 +302,22 @@ class NotificationService {
 
     try {
       await sendMail({
-        to: user.email,
+        to: recipientEmail,
         subject: 'New Lead Alert',
         text: `New lead arrived: ${leadName}`,
         html,
-        transporter: dynamicTransporter || undefined
+        from: customSmtp?.fromAddress,
+        transporter: customSmtp?.transporter || undefined
       });
-      console.log(`Notification sent to ${user.email} (Custom SMTP: ${!!dynamicTransporter})`);
+      console.log(`Notification sent to ${recipientEmail} (Custom SMTP: ${!!customSmtp})`);
     } catch (error) {
-      console.error(`Failed to send lead notification with ${dynamicTransporter ? 'custom' : 'default'} SMTP:`, error.message);
-      
-      if (dynamicTransporter) {
+      console.error(`Failed to send lead notification with ${customSmtp ? 'custom' : 'default'} SMTP:`, error.message);
+
+      if (customSmtp) {
         console.warn('Attempting fallback to system default SMTP...');
         try {
           await sendMail({
-            to: user.email,
+            to: recipientEmail,
             subject: 'New Lead Alert (System Fallback)',
             text: `New lead arrived: ${leadName}`,
             html
@@ -304,15 +334,21 @@ class NotificationService {
    * Notify when a new user is created via email
    */
   async notifyUserCreated(newUser, rawPassword) {
-    const dynamicTransporter = await this.getTransporterForUser(newUser.adminId);
+    const customSmtp = await this.getTransporterForUser(newUser.adminId || newUser.createdBy);
+    if (newUser.adminId || newUser.createdBy) {
+      await ensureTenantDEK((newUser.adminId || newUser.createdBy).toString()).catch(() => null);
+    }
+
+    const recipientEmail = newUser.getEmail ? newUser.getEmail() : newUser.email;
+    const recipientFirstName = (newUser.getFirstName ? newUser.getFirstName() : newUser.firstName) || 'User';
 
     const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
         <h2 style="color: #333;">Welcome to the Platform!</h2>
-        <p>Hello ${newUser.firstName},</p>
+        <p>Hello ${recipientFirstName},</p>
         <p>An account has been created for you. Here are your login credentials:</p>
         <div style="background: #f9f9f9; padding: 15px; border-radius: 5px; margin: 20px 0;">
-          <p style="margin: 5px 0;"><strong>Email:</strong> ${newUser.email}</p>
+          <p style="margin: 5px 0;"><strong>Email:</strong> ${recipientEmail}</p>
           <p style="margin: 5px 0;"><strong>Password:</strong> ${rawPassword}</p>
         </div>
         <p>Please login and change your password immediately.</p>
@@ -323,29 +359,30 @@ class NotificationService {
 
     try {
       await sendMail({
-        to: newUser.email,
+        to: recipientEmail,
         subject: 'Your New Account Details',
-        text: `Welcome! Your login is ${newUser.email} and password is ${rawPassword}`,
+        text: `Welcome! Your login is ${recipientEmail} and password is ${rawPassword}`,
         html,
-        transporter: dynamicTransporter || undefined
+        from: customSmtp?.fromAddress,
+        transporter: customSmtp?.transporter || undefined
       });
-      console.log(`Welcome email sent to ${newUser.email}`);
+      console.log(`Welcome email sent to ${recipientEmail}`);
     } catch (error) {
-      console.error(`Failed to send welcome email with ${dynamicTransporter ? 'custom' : 'default'} SMTP:`, error.message);
-      
-      if (dynamicTransporter) {
-         console.warn('Attempting fallback to system default SMTP...');
-         try {
-           await sendMail({
-             to: newUser.email,
-             subject: 'Your New Account Details (System Fallback)',
-             text: `Welcome! Your login is ${newUser.email} and password is ${rawPassword}`,
-             html
-           });
-           console.log('Fallback welcome email sent successfully.');
-         } catch (fallbackErr) {
-           console.error('Critical: System fallback SMTP also failed:', fallbackErr.message);
-         }
+      console.error(`Failed to send welcome email with ${customSmtp ? 'custom' : 'default'} SMTP:`, error.message);
+
+      if (customSmtp) {
+        console.warn('Attempting fallback to system default SMTP...');
+        try {
+          await sendMail({
+            to: recipientEmail,
+            subject: 'Your New Account Details (System Fallback)',
+            text: `Welcome! Your login is ${recipientEmail} and password is ${rawPassword}`,
+            html
+          });
+          console.log('Fallback welcome email sent successfully.');
+        } catch (fallbackErr) {
+          console.error('Critical: System fallback SMTP also failed:', fallbackErr.message);
+        }
       }
     }
   }

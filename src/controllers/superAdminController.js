@@ -13,6 +13,11 @@ import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { hashEmail } from '../utils/encryption.js';
 import notificationService from '../utils/notificationService.js';
 import { applyProfilePasswordChange, extractOptionalPassword, saveNewPassword } from '../utils/passwordUpdate.js';
+import {
+  buildEmbedSnippets,
+  normalizeAllowedOriginsList,
+  normalizeEstimatorPageUrl
+} from '../utils/embedSecurity.js';
 // ############################## code for super admin #########################
 
 const getSuperAdminChain = async (superAdminId) => {
@@ -1268,7 +1273,7 @@ export async function getDashboardStats(req, res, next) {
  */
 export async function listMyEmbedKeys(req, res, next) {
   try {
-    const sa = await SuperAdmin.findById(req.user.id).select('embedKeys subdomain role');
+    const sa = await SuperAdmin.findById(req.user.id).select('embedKeys subdomain role estimatorPageUrl allowedOrigins');
     if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
     if (sa.role !== 'delegated') {
       return res.status(403).json({ message: 'Root Super Admin cannot view or create embed keys. Embed keys can only be created by Delegated Super Admins or Tenant Admins.' });
@@ -1284,9 +1289,89 @@ export async function listMyEmbedKeys(req, res, next) {
       expiresAt: k.expiresAt,
       lastUsedAt: k.lastUsedAt,
       lastUsedOrigin: k.lastUsedOrigin,
-      isActive: !k.revokedAt && (!k.expiresAt || k.expiresAt > new Date())
+      isActive: !k.revokedAt && (!k.expiresAt || k.expiresAt > new Date()),
+      ...buildEmbedSnippets(k.key, sa.subdomain)
     }));
-    res.json({ success: true, data: safeKeys, subdomain: sa.subdomain });
+    res.json({
+      success: true,
+      data: safeKeys,
+      subdomain: sa.subdomain,
+      estimatorPageUrl: sa.estimatorPageUrl || '',
+      allowedOrigins: sa.allowedOrigins || []
+    });
+  } catch (err) { next(err); }
+}
+
+/**
+ * @desc Get DSA embed domain/URL settings
+ * @route GET /api/superadmin/embed-settings
+ * @access Delegated Super Admin
+ */
+export async function getMyEmbedSettings(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id).select('role subdomain estimatorPageUrl allowedOrigins');
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin does not configure embed settings.' });
+    }
+    res.json({
+      success: true,
+      data: {
+        subdomain: sa.subdomain || '',
+        estimatorPageUrl: sa.estimatorPageUrl || '',
+        allowedOrigins: sa.allowedOrigins || []
+      }
+    });
+  } catch (err) { next(err); }
+}
+
+/**
+ * @desc Update DSA embed domain/URL settings (validated HTTPS + origin allowlist)
+ * @route PUT /api/superadmin/embed-settings
+ * @access Delegated Super Admin
+ */
+export async function updateMyEmbedSettings(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id);
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin does not configure embed settings.' });
+    }
+
+    const { estimatorPageUrl = '', allowedOrigins = [] } = req.body || {};
+    let normalizedPage;
+    let normalizedOrigins;
+    try {
+      normalizedPage = normalizeEstimatorPageUrl(estimatorPageUrl);
+      normalizedOrigins = normalizeAllowedOriginsList(allowedOrigins, normalizedPage.url);
+    } catch (validationErr) {
+      return res.status(validationErr.status || 400).json({ message: validationErr.message });
+    }
+
+    sa.estimatorPageUrl = normalizedPage.url;
+    sa.allowedOrigins = normalizedOrigins;
+    sa.updatedAt = Date.now();
+    await sa.save();
+
+    await AuditLog.create({
+      actorId: req.user.id,
+      actorRole: req.user.role,
+      action: 'embed_settings.update',
+      actionCategory: 'domain',
+      targetType: 'superadmin',
+      targetId: sa._id,
+      ipAddress: req.ip || undefined,
+      metadata: { estimatorPageUrl: sa.estimatorPageUrl, allowedOriginsCount: sa.allowedOrigins.length }
+    }).catch(() => null);
+
+    res.json({
+      success: true,
+      message: 'Embed domain settings saved securely.',
+      data: {
+        estimatorPageUrl: sa.estimatorPageUrl,
+        allowedOrigins: sa.allowedOrigins
+      }
+    });
   } catch (err) { next(err); }
 }
 
@@ -1352,7 +1437,7 @@ export async function generateMyEmbedKey(req, res, next) {
       metadata: { keyPrefix: key.slice(0, 30), scope }
     });
 
-    const estimatorBase = getEstimatorBaseUrl();
+    const { scriptSnippet, proxySnippet, iframeSnippet } = buildEmbedSnippets(key, sa.subdomain);
 
     // Return the full key ONCE — it is never retrievable again
     res.status(201).json({
@@ -1361,7 +1446,11 @@ export async function generateMyEmbedKey(req, res, next) {
         key,
         subdomain: sa.subdomain,
         scope,
-        iframeSnippet: `<iframe \n  src="${estimatorBase}/?tenant=${key}" \n  width="100%" \n  height="820px" \n  frameborder="0" \n  allow="fullscreen" \n  title="3D Building Estimator">\n</iframe>`
+        estimatorPageUrl: sa.estimatorPageUrl || '',
+        allowedOrigins: sa.allowedOrigins || [],
+        scriptSnippet,
+        proxySnippet,
+        iframeSnippet
       }
     });
   } catch (err) { next(err); }

@@ -12,6 +12,11 @@ import { ensureTenantDEK } from '../services/tenantCrypto.js';
 import { hashEmail } from '../utils/encryption.js';
 import notificationService from '../utils/notificationService.js';
 import { applyProfilePasswordChange, extractOptionalPassword, saveNewPassword } from '../utils/passwordUpdate.js';
+import {
+  buildEmbedSnippets,
+  normalizeAllowedOriginsList,
+  normalizeEstimatorPageUrl
+} from '../utils/embedSecurity.js';
 
 const normalizePermissions = (perms = []) => {
   const filtered = perms.filter(p => ['create-lead', 'create-sub-users', 'transfer-leads', 'share-leads'].includes(p));
@@ -679,7 +684,7 @@ const generateUniqueAdminSubdomain = async (companyName) => {
  */
 export async function listMyEmbedKeys(req, res, next) {
   try {
-    const admin = await Admin.findById(req.user.id).select('embedKeys subdomain adminType');
+    const admin = await Admin.findById(req.user.id).select('embedKeys subdomain adminType estimatorPageUrl allowedOrigins');
     if (!admin) return res.status(404).json({ message: 'Admin not found' });
     if (admin.adminType === 'data-viewer') {
       return res.status(403).json({
@@ -697,10 +702,92 @@ export async function listMyEmbedKeys(req, res, next) {
       expiresAt: k.expiresAt,
       lastUsedAt: k.lastUsedAt,
       lastUsedOrigin: k.lastUsedOrigin,
-      isActive: !k.revokedAt && (!k.expiresAt || k.expiresAt > new Date())
+      isActive: !k.revokedAt && (!k.expiresAt || k.expiresAt > new Date()),
+      ...buildEmbedSnippets(k.key, admin.subdomain)
     }));
 
-    res.json({ success: true, data: safeKeys, subdomain: admin.subdomain });
+    res.json({
+      success: true,
+      data: safeKeys,
+      subdomain: admin.subdomain,
+      estimatorPageUrl: admin.estimatorPageUrl || '',
+      allowedOrigins: admin.allowedOrigins || []
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * @desc Get Tenant Admin embed domain/URL settings
+ * @route GET /api/admin/embed-settings
+ * @access Tenant Admin
+ */
+export async function getMyEmbedSettings(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id).select('adminType subdomain estimatorPageUrl allowedOrigins');
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot configure embed settings.' });
+    }
+    res.json({
+      success: true,
+      data: {
+        subdomain: admin.subdomain || '',
+        estimatorPageUrl: admin.estimatorPageUrl || '',
+        allowedOrigins: admin.allowedOrigins || []
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * @desc Update Tenant Admin embed domain/URL settings (validated HTTPS + origin allowlist)
+ * @route PUT /api/admin/embed-settings
+ * @access Tenant Admin
+ */
+export async function updateMyEmbedSettings(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id);
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot configure embed settings.' });
+    }
+
+    const { estimatorPageUrl = '', allowedOrigins = [] } = req.body || {};
+    let normalizedPage;
+    let normalizedOrigins;
+    try {
+      normalizedPage = normalizeEstimatorPageUrl(estimatorPageUrl);
+      normalizedOrigins = normalizeAllowedOriginsList(allowedOrigins, normalizedPage.url);
+    } catch (validationErr) {
+      return res.status(validationErr.status || 400).json({ message: validationErr.message });
+    }
+
+    admin.estimatorPageUrl = normalizedPage.url;
+    admin.allowedOrigins = normalizedOrigins;
+    admin.updatedAt = Date.now();
+    await admin.save();
+
+    await recordAudit({
+      req,
+      action: 'embed_settings.update',
+      actionCategory: 'domain',
+      targetType: 'admin',
+      targetId: admin._id,
+      meta: { estimatorPageUrl: admin.estimatorPageUrl, allowedOriginsCount: admin.allowedOrigins.length }
+    });
+
+    res.json({
+      success: true,
+      message: 'Embed domain settings saved securely.',
+      data: {
+        estimatorPageUrl: admin.estimatorPageUrl,
+        allowedOrigins: admin.allowedOrigins
+      }
+    });
   } catch (err) {
     next(err);
   }
@@ -756,7 +843,7 @@ export async function generateMyEmbedKey(req, res, next) {
       meta: { keyPrefix: key.slice(0, 30), scope }
     });
 
-    const estimatorBase = (process.env.ESTIMATOR_BASE_URL || 'https://gripestimator.com/vmgEstimatorStaging').replace(/\/+$/, '');
+    const { scriptSnippet, proxySnippet, iframeSnippet } = buildEmbedSnippets(key, admin.subdomain);
 
     res.status(201).json({
       success: true,
@@ -764,7 +851,11 @@ export async function generateMyEmbedKey(req, res, next) {
         key,
         subdomain: admin.subdomain,
         scope,
-        iframeSnippet: `<iframe \n  src="${estimatorBase}/?tenant=${key}" \n  width="100%" \n  height="820px" \n  frameborder="0" \n  allow="fullscreen" \n  title="3D Building Estimator">\n</iframe>`
+        estimatorPageUrl: admin.estimatorPageUrl || '',
+        allowedOrigins: admin.allowedOrigins || [],
+        scriptSnippet,
+        proxySnippet,
+        iframeSnippet
       }
     });
   } catch (err) {

@@ -1,9 +1,11 @@
 import nodemailer from 'nodemailer';
 
+const defaultPort = Number(process.env.EMAIL_PORT) || 587;
+
 const defaultTransporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
-  port: Number(process.env.EMAIL_PORT),
-  secure: false, // true for 465, false for 587
+  port: defaultPort,
+  secure: defaultPort === 465, // true for 465, false for 587/STARTTLS
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
@@ -14,10 +16,11 @@ const defaultTransporter = nodemailer.createTransport({
  * Creates a dynamic transporter based on provided SMTP config
  */
 export function createTransporter(config) {
+  const port = Number(config.port) || 587;
   return nodemailer.createTransport({
     host: config.host,
-    port: Number(config.port),
-    secure: config.port === 465,
+    port,
+    secure: port === 465,
     auth: {
       user: config.user,
       pass: config.pass,
@@ -25,10 +28,19 @@ export function createTransporter(config) {
   });
 }
 
-export async function sendMail({ to, subject, text, html, transporter = defaultTransporter }) {
-  const from = process.env.EMAIL_FROM || (transporter && transporter.options && transporter.options.auth ? transporter.options.auth.user : 'noreply@egnoto.com');
+export async function verifyTransporter(transporter = defaultTransporter) {
+  return transporter.verify();
+}
+
+export async function sendMail({ to, subject, text, html, from, transporter = defaultTransporter }) {
+  const resolvedFrom =
+    from ||
+    process.env.EMAIL_FROM ||
+    (transporter?.options?.auth?.user) ||
+    process.env.EMAIL_USER ||
+    'noreply@egnoto.com';
   return transporter.sendMail({
-    from,
+    from: resolvedFrom,
     to,
     subject,
     text,

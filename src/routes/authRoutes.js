@@ -12,7 +12,7 @@ const router = express.Router();
 router.post('/login', [
   body('email').isEmail(),
   body('password').isLength({ min: 6 }),
-  body('role').customSanitizer(v => (v || '').toString().toLowerCase()).isIn(['root','superadmin','admin','user']),
+  body('role').optional({ values: 'falsy' }).customSanitizer(v => (v || '').toString().toLowerCase()).isIn(['root', 'superadmin', 'delegated', 'admin', 'user']),
   handleValidation
 ], login);
 

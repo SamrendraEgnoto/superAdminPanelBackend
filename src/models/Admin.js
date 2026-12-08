@@ -48,6 +48,8 @@ const AdminSchema = new mongoose.Schema({
   role: { type: String, default: 'admin' },
   subdomain: { type: String, unique: true, sparse: true },
   customDomain: { type: String, unique: true, sparse: true },
+  estimatorPageUrl: { type: String, default: '' },
+  allowedOrigins: [{ type: String }],
   domainVerified: { type: Boolean, default: false },
   domainVerificationToken: { type: String },
   estimatorProvisioned: { type: Boolean, default: false },

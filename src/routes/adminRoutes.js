@@ -46,7 +46,9 @@ router.post('/test-email', adminCtrl.testEmail);
 // Full tenant Admins (created by Root) use the standard /buildings endpoint.
 router.get('/shared-leads', getSharedLeads);
 
-// ===== Tenant Admin Embed Keys (Admin created by Root) =====
+// ===== Tenant Admin Embed Keys & Settings (Admin created by Root) =====
+router.get('/embed-settings', adminCtrl.getMyEmbedSettings);
+router.put('/embed-settings', adminCtrl.updateMyEmbedSettings);
 router.get('/my-embed-keys', adminCtrl.listMyEmbedKeys);
 router.post('/my-embed-keys', adminCtrl.generateMyEmbedKey);
 router.post('/my-embed-keys/:key/rotate', adminCtrl.rotateMyEmbedKey);

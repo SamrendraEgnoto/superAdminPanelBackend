@@ -15,7 +15,10 @@ import jwt from 'jsonwebtoken';
  *    endpoints require payload.leadId === :leadId.
  */
 
-const CUSTOMER_TOKEN_SECRET = process.env.CUSTOMER_TOKEN_SECRET || 'customer-token-secret-change-me';
+const CUSTOMER_TOKEN_SECRET = process.env.CUSTOMER_TOKEN_SECRET || process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'dev-customer-token-secret');
+if (!CUSTOMER_TOKEN_SECRET && process.env.NODE_ENV === 'production') {
+  console.error('[SECURITY] CUSTOMER_TOKEN_SECRET / JWT_SECRET must be configured in production.');
+}
 const CUSTOMER_TOKEN_TTL = '30d';
 
 // Base URL used to build the customer-rights link embedded in emails. Points at
@@ -56,8 +59,10 @@ export const verifyCustomerToken = (token) => {
  */
 export const buildCustomerRightsLink = (leadId) => {
   const token = signCustomerToken(leadId);
+  const encoded = encodeURIComponent(token);
   return {
     customerRightsToken: token,
-    customerRightsUrl: `${CUSTOMER_RIGHTS_BASE_URL}/api/customer/${String(leadId)}/export?token=${encodeURIComponent(token)}`
+    customerRightsUrl: `${CUSTOMER_RIGHTS_BASE_URL}/api/customer/${String(leadId)}/export?token=${encoded}`,
+    optOutUrl: `${CUSTOMER_RIGHTS_BASE_URL}/api/customer/${String(leadId)}/opt-out?token=${encoded}`
   };
 };

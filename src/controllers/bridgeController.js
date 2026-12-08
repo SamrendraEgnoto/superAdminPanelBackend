@@ -7,7 +7,8 @@ import AuditLog from '../models/AuditLog.js';
 import { v4 as uuidv4 } from 'uuid';
 import axios from 'axios';
 import { buildCustomerRightsLink } from '../utils/customerToken.js';
-import { resolveEmbedKey } from '../middlewares/embedKeyAuth.js';
+import { resolveEmbedKey, createEmbedSessionForSite } from '../middlewares/embedKeyAuth.js';
+import { extractRequestOrigin } from '../utils/embedSecurity.js';
 
 // Shared service credential for bridge authentication
 // Both Super Admin Panel and Estimator_Node must configure the same value
@@ -215,6 +216,37 @@ export async function submitLeadFromEstimator(req, res, next) {
   }
 }
 
+export async function issueEmbedSession(req, res, next) {
+  try {
+    const requestOrigin = extractRequestOrigin(req) || String(req.body?.origin || '').trim();
+    const result = await createEmbedSessionForSite({
+      site: req.body?.site,
+      key: req.body?.key,
+      origin: requestOrigin
+    });
+
+    if (!result.valid) {
+      return res.status(result.status || 403).json({
+        success: false,
+        message: 'Embed session denied',
+        reason: result.reason
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      token: result.token,
+      expiresIn: result.expiresIn || 900,
+      allowedOrigins: result.allowedOrigins || [],
+      estimatorPageUrl: result.estimatorPageUrl || '',
+      subdomain: result.subdomain || '',
+      companyName: result.companyName || ''
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 /**
  * @desc Create a lead authenticated by an embed key (no JWT).
  * @route POST /api/bridge/embed/leads
@@ -235,6 +267,13 @@ export async function submitLeadFromEmbed(req, res, next) {
     }
 
     const { buildingType, customer, estimatorBuildingId, consentGiven, consentTimestamp, consentTextVersion } = req.body || {};
+
+    if (consentGiven !== true) {
+      return res.status(400).json({
+        success: false,
+        message: 'Explicit end-user privacy consent (consentGiven=true) is required.'
+      });
+    }
 
     if (estimatorBuildingId) {
       const existing = await BuildingInfo.findOne({ estimatorBuildingId });

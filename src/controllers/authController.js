@@ -7,6 +7,7 @@ import OTP from '../models/Otp.js';
 import nodemailer from 'nodemailer';
 import { hashEmail, legacyHashEmail } from '../utils/encryption.js';
 import { checkEmailExistsAcrossAllRoles } from '../utils/accountUniqueness.js';
+import { ensureTenantDEK } from '../services/tenantCrypto.js';
 
 // Helper: find a User by email across current and legacy blind indexes as well as plaintext
 const findUserByEmail = async (email) => {
@@ -44,10 +45,11 @@ const findAccountByEmailAndRole = async (email, role) => {
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 
 // =================== MAILER ===================
+const smtpPort = Number(process.env.EMAIL_PORT) || 587;
 const transporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
-  port: process.env.EMAIL_PORT,
-  secure: false,
+  port: smtpPort,
+  secure: smtpPort === 465,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS
@@ -270,8 +272,11 @@ export async function resendOtp(req, res, next) {
     });
 
     // Resolve the plaintext email for sending (Admin stores it encrypted)
+    const tenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (tenantId) await ensureTenantDEK(tenantId).catch(() => null);
     const recipient = user.getEmail ? user.getEmail() : user.email;
-    await sendOtpEmail(recipient || normalizedEmail, otp);
+    const targetEmail = recipient && !recipient.includes('[encrypted]') ? recipient : normalizedEmail;
+    await sendOtpEmail(targetEmail, otp);
 
     res.json({ success: true, message: 'OTP resent successfully' });
   } catch (err) {
@@ -282,32 +287,66 @@ export async function resendOtp(req, res, next) {
 // =================== LOGIN ===================
 export async function login(req, res, next) {
   try {
-    const { email, password, role } = req.body;
-    if (!email || !password || !role) return res.status(400).json({ message: 'email, password and role required' });
+    const { email, password, role } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ message: 'Email and password are required' });
+    }
 
-    let user;
-    if (role === 'root') {
-      user = await SuperAdmin.findOne({ email: email.toLowerCase() });
+    const normEmail = String(email).toLowerCase().trim();
+    const requestedRole = role ? String(role).toLowerCase().trim() : '';
+
+    let user = null;
+    let accountType = '';
+
+    if (requestedRole === 'root') {
+      user = await SuperAdmin.findOne({ email: normEmail });
       if (!user) return res.status(401).json({ message: 'Invalid credentials' });
       if (user.role !== 'root') {
         return res.status(403).json({ message: 'Access denied: Delegated Super Admins cannot log in as Root.' });
       }
-    } else if (role === 'superadmin' || role === 'delegated') {
-      user = await SuperAdmin.findOne({ email: email.toLowerCase() });
+      accountType = 'root';
+    } else if (requestedRole === 'superadmin' || requestedRole === 'delegated') {
+      user = await SuperAdmin.findOne({ email: normEmail });
       if (!user) return res.status(401).json({ message: 'Invalid credentials' });
       if (user.role === 'root') {
         return res.status(403).json({ message: 'Please select "Root" role to log in as Root Super Admin.' });
       }
-    } else if (role === 'admin') {
-      const normEmail = email.toLowerCase();
+      accountType = 'superadmin';
+    } else if (requestedRole === 'admin') {
       user = await Admin.findOne({
         $or: [
           { emailHash: hashEmail(normEmail) },
           { emailHash: legacyHashEmail(normEmail) }
         ]
       });
+      accountType = 'admin';
+    } else if (requestedRole === 'user') {
+      user = await findUserByEmail(normEmail);
+      accountType = 'user';
     } else {
-      user = await findUserByEmail(email.toLowerCase());
+      // Auto-resolve account & workspace role from backend collections
+      const sa = await SuperAdmin.findOne({ email: normEmail });
+      if (sa) {
+        user = sa;
+        accountType = sa.role === 'root' ? 'root' : 'superadmin';
+      } else {
+        const adm = await Admin.findOne({
+          $or: [
+            { emailHash: hashEmail(normEmail) },
+            { emailHash: legacyHashEmail(normEmail) }
+          ]
+        });
+        if (adm) {
+          user = adm;
+          accountType = 'admin';
+        } else {
+          const usr = await findUserByEmail(normEmail);
+          if (usr) {
+            user = usr;
+            accountType = 'user';
+          }
+        }
+      }
     }
 
     if (!user) return res.status(401).json({ message: 'Invalid credentials' });
@@ -319,12 +358,12 @@ export async function login(req, res, next) {
     if (!isMatch) return res.status(401).json({ message: 'Invalid credentials' });
 
     // Active check
-    if ((role === 'superadmin' || role === 'delegated') && user.isActive === false) {
+    if (accountType === 'superadmin' && user.isActive === false) {
       return res.status(403).json({ message: 'Account is deactivated. Contact Root Super Admin.' });
     }
-    if (role === 'admin' && !user.isActive) {
+    if (accountType === 'admin' && !user.isActive) {
       return res.status(403).json({ message: 'Account is deactivated. Contact Super Admin.' });
-    } else if (role === 'user') {
+    } else if (accountType === 'user') {
       if (user.isActive === false) {
         return res.status(403).json({ message: 'Your account is deactivated. Contact Admin.' });
       }
@@ -340,7 +379,13 @@ export async function login(req, res, next) {
       }
     }
 
-    const issuedRole = role === 'root' ? 'root' : role;
+    // Backend-managed encryption: automatically warm/unwrap tenant DEK via KMS/Vault on login
+    const dekTenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (dekTenantId) {
+      await ensureTenantDEK(dekTenantId).catch(() => null);
+    }
+
+    const issuedRole = accountType;
     const payload = { id: user._id.toString(), role: issuedRole };
     const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '8h' });
 
@@ -384,17 +429,15 @@ export async function forgotPassword(req, res, next) {
       // non-critical
     }
 
+    const tenantId = (user.adminId || user.createdBy || user._id || '').toString();
+    if (tenantId) await ensureTenantDEK(tenantId).catch(() => null);
     const recipient = user.getEmail ? user.getEmail() : user.email;
     const targetEmail = recipient && !recipient.includes('[encrypted]') ? recipient : normalizedEmail;
 
-    console.log(`[DEV] Password reset OTP for ${normalizedEmail} (${otpRole}): ${otp} -> ${targetEmail}`);
-
     try {
       await sendPasswordResetEmail(targetEmail, otp);
-      console.log(`[MAIL] Password reset email sent to ${targetEmail}`);
     } catch (mailErr) {
       console.error('Failed to send password reset email:', mailErr.message || mailErr);
-      console.error(`[DEV FALLBACK] OTP for ${targetEmail} is ${otp} (use this to test reset)`);
       try { await sendOtpEmail(targetEmail, otp); } catch (_) {}
     }
 

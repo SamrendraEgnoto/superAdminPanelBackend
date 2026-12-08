@@ -55,6 +55,8 @@ export async function getCustomerLead(req, res, next) {
         status: lead.status,
         estimatorBuildingId: lead.estimatorBuildingId || null,
         marketingConsent: lead.marketingConsent || false,
+        doNotSellOrShare: Boolean(lead.doNotSellOrShare),
+        optOutTimestamp: lead.optOutTimestamp || null,
         createdAt: lead.createdAt,
         updatedAt: lead.updatedAt,
         userInfo: buildPublicUserInfo(lead)
@@ -177,6 +179,64 @@ export async function correctCustomerLead(req, res, next) {
         userInfo: buildPublicUserInfo(lead),
         updatedAt: lead.updatedAt
       }
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/customer/:leadId/opt-out?token=<quoteToken>
+// CCPA/CPRA "Do Not Sell or Share My Personal Information" opt-out endpoint.
+export async function optOutCustomerLead(req, res, next) {
+  try {
+    const { leadId } = req.params;
+    const optOut = req.body?.optOut !== false;
+    const now = new Date();
+
+    const update = optOut
+      ? { doNotSellOrShare: true, optOutTimestamp: now, marketingConsent: false, updatedAt: now }
+      : { doNotSellOrShare: false, updatedAt: now };
+
+    const lead = await BuildingInfo.findByIdAndUpdate(
+      leadId,
+      { $set: update },
+      { new: true }
+    );
+
+    if (!lead) {
+      return res.status(404).json({ message: 'Lead not found' });
+    }
+
+    try {
+      await AuditLog.create({
+        actorId: leadId,
+        actorRole: 'customer',
+        action: 'lead.opt_out.customer_initiated',
+        actionCategory: 'lead_mgmt',
+        targetType: 'building',
+        targetId: leadId,
+        tenantAdminId: lead.managedByAdmin || null,
+        metadata: {
+          source: 'customer-rights-token',
+          doNotSellOrShare: optOut
+        },
+        ipAddress: validIpOrUndefined(req.ip || (req.headers && req.headers['x-forwarded-for']))
+      });
+    } catch (auditErr) {
+      console.error('Failed to write customer opt-out audit log:', auditErr.message);
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        leadId: lead._id,
+        doNotSellOrShare: Boolean(lead.doNotSellOrShare),
+        optOutTimestamp: lead.optOutTimestamp || null,
+        marketingConsent: Boolean(lead.marketingConsent)
+      },
+      message: optOut
+        ? 'Your preference to opt out of data sharing/marketing has been recorded.'
+        : 'Your data sharing preference has been updated.'
     });
   } catch (err) {
     next(err);

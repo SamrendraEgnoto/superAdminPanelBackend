@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { encryptField, decryptField, hashEmail } from '../utils/encryption.js';
-import { getTenantDEK, ensureTenantDEK, getAllCachedDEKs } from '../services/tenantCrypto.js';
+import { getTenantDEK, ensureTenantDEK } from '../services/tenantCrypto.js';
 
 const UserSchema = new mongoose.Schema({
   firstName: { type: String, required: true },
@@ -126,13 +126,7 @@ const resolveFieldDecrypted = (val, adminId) => {
     if (decrypted) return decrypted;
   }
 
-  // Try all cached DEKs if specific tenant key didn't match (for cross-tenant/DSA branches)
-  const cachedDeks = getAllCachedDEKs();
-  for (const cDek of cachedDeks) {
-    const decrypted = decryptField(val, cDek);
-    if (decrypted) return decrypted;
-  }
-
+  // Strictly scoped to the owning tenant's DEK (no cross-tenant DEK fallback)
   const legacy = decryptField(val);
   if (legacy) return legacy;
 

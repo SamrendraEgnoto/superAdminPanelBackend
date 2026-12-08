@@ -1,19 +1,23 @@
-import { setTenantPasskey } from '../services/tenantCrypto.js';
+import { setTenantPasskey, ensureTenantDEK } from '../services/tenantCrypto.js';
 
 /**
- * Mount AFTER authenticateJWT. If the client supplied an `x-tenant-passkey`
- * header (the tenant admin's passkey, stored ONLY in this in-memory server
- * session), register it so downstream pre('save') hooks can unwrap the
- * tenant's DEK for field-level encryption/decryption during normal operation.
- *
- * For an admin JWT the tenant is the admin themselves; for a team-member user
- * the tenant is req.user.adminId.
+ * Mount AFTER authenticateJWT (or before public routes as a no-op).
+ * Manages tenant DEK resolution server-side via KMS/Vault without requiring
+ * the frontend to store or transmit encryption passkeys. If a legacy client
+ * still supplies an `x-tenant-passkey` header, it is also accepted in-memory.
  */
-export function tenantPasskeyContext(req, res, next) {
-  const passkey = req.headers['x-tenant-passkey'];
-  if (passkey && req.user && req.user.id) {
-    const tenantAdminId = String(req.user.adminId || req.user.id);
-    setTenantPasskey(tenantAdminId, passkey);
+export async function tenantPasskeyContext(req, res, next) {
+  try {
+    if (req.user && req.user.id) {
+      const tenantAdminId = String(req.user.adminId || req.user.id);
+      const passkey = req.headers['x-tenant-passkey'];
+      if (passkey) {
+        setTenantPasskey(tenantAdminId, passkey);
+      }
+      await ensureTenantDEK(tenantAdminId).catch(() => null);
+    }
+  } catch (_) {
+    // Non-blocking fallback
   }
   next();
 }

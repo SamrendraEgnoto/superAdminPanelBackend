@@ -16,22 +16,95 @@ import reportRoutes from "./routes/reportRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import internalRoutes from "./routes/internalRouter.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
+import { serveEmbedScript } from './controllers/embedScriptController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
+
+const buildPlatformOrigins = () => {
+  const raw = [
+    process.env.ALLOWED_CORS_ORIGINS || '',
+    process.env.FRONTEND_URL || '',
+    process.env.BACKEND_URL || '',
+    process.env.ESTIMATOR_BASE_URL || '',
+    process.env.ESTIMATOR_NODE_URL || ''
+  ]
+    .join(',')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const origins = new Set();
+  for (const candidate of raw) {
+    try {
+      origins.add(new URL(candidate).origin.toLowerCase());
+    } catch {
+      // Ignore malformed env entries
+    }
+  }
+  return origins;
+};
+
+const isLocalDevOrigin = (origin) => {
+  try {
+    const parsed = new URL(origin);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+};
+
+const isPublicEmbedPath = (reqPath = '') =>
+  reqPath.startsWith('/api/bridge') ||
+  reqPath.startsWith('/api/buildings/public') ||
+  reqPath.startsWith('/api/customer') ||
+  reqPath === '/embed.js' ||
+  reqPath === '/api/health';
+
+const BASE_CORS_OPTIONS = {
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Embed-Key',
+    'X-Embed-Token',
+    'X-Tenant-Key',
+    'X-Tenant-Passkey',
+    'x-tenant-passkey',
+    'X-API-Key',
+    'X-Requested-With'
+  ]
+};
 
 // ===== MIDDLEWARE =====
-app.use(cors({
-  origin: (origin, callback) => {
-    // Allow requests from any origin (DSA websites, 3D estimator domains, localhost) or non-browser (null/undefined)
-    callback(null, true);
-  },
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Embed-Key", "X-Tenant-Key", "X-Tenant-Passkey", "x-tenant-passkey", "X-API-Key", "X-Requested-With"]
-}));
+app.use((req, res, next) => {
+  const allowAny = isPublicEmbedPath(req.path);
+  const platformOrigins = buildPlatformOrigins();
+  const allowLocalFallback =
+    process.env.NODE_ENV !== 'production' ||
+    String(process.env.FRONTEND_URL || '').includes('localhost') ||
+    String(process.env.FRONTEND_URL || '').includes('127.0.0.1');
+
+  cors({
+    ...BASE_CORS_OPTIONS,
+    origin: (origin, callback) => {
+      if (!origin || allowAny) return callback(null, true);
+      const norm = String(origin).trim().toLowerCase();
+      if (platformOrigins.has(norm)) return callback(null, true);
+      if (allowLocalFallback && isLocalDevOrigin(norm)) return callback(null, true);
+      return callback(new Error('Origin not allowed by platform CORS policy'));
+    }
+  })(req, res, next);
+});
+
+app.use((req, res, next) => {
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 
 app.use(morgan('dev'));
 app.use(helmet({
@@ -62,6 +135,9 @@ app.use('/api/customer', customerRightsRoutes);
 // INTERNAL SERVICE API — service-to-service only. Shared-secret guarded, and in
 // production blocked at the network layer (localhost / internal network only).
 app.use('/api/internal', internalRoutes);
+
+// Public loader script alias
+app.get('/embed.js', serveEmbedScript);
 
 // Root route
 app.get('/', (req, res) => {

@@ -38,9 +38,11 @@ router.put('/superadmins/:id', requireRoot, superAdminCtrl.updateSuperAdmin);
 router.put('/superadmins/:id/status', requireRoot, superAdminCtrl.toggleSuperAdminStatus);
 router.delete('/superadmins/:id', requireRoot, superAdminCtrl.deleteSuperAdmin);
 
-// ===== DSA Personal Embed Keys =====
+// ===== DSA Personal Embed Keys & Settings =====
 // Delegated Super Admins embed the 3D Estimator on THEIR OWN website.
 // Keys live on the SuperAdmin model — NOT on an Admin document.
+router.get('/embed-settings', superAdminCtrl.getMyEmbedSettings);
+router.put('/embed-settings', superAdminCtrl.updateMyEmbedSettings);
 router.get('/my-embed-keys', superAdminCtrl.listMyEmbedKeys);
 router.post('/my-embed-keys', superAdminCtrl.generateMyEmbedKey);
 router.post('/my-embed-keys/:key/rotate', superAdminCtrl.rotateMyEmbedKey);
