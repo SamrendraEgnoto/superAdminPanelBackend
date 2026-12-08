@@ -22,10 +22,12 @@ export function serveEmbedScript(req, res) {
   var DEFAULT_ESTIMATOR_BASE = ${JSON.stringify(defaultEstimatorBase)};
   var SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
   var OBJECT_ID_RE = /^[a-fA-F0-9]{24}$/;
+  var INITIAL_SCRIPT = document.currentScript || null;
 
   function findScriptElement() {
+    if (INITIAL_SCRIPT) return INITIAL_SCRIPT;
     if (document.currentScript) return document.currentScript;
-    var scripts = document.querySelectorAll("script[data-tenant]");
+    var scripts = document.querySelectorAll("script[data-site], script[data-tenant]");
     return scripts.length ? scripts[scripts.length - 1] : null;
   }
 
