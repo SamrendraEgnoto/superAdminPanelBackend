@@ -54,6 +54,12 @@ router.post('/my-embed-keys', adminCtrl.generateMyEmbedKey);
 router.post('/my-embed-keys/:key/rotate', adminCtrl.rotateMyEmbedKey);
 router.delete('/my-embed-keys/:key/revoke', adminCtrl.revokeMyEmbedKey);
 
+// ===== Tenant Admin CRM Pull API Keys =====
+router.get('/my-crm-keys', adminCtrl.listMyCrmKeys);
+router.post('/my-crm-keys', adminCtrl.generateMyCrmKey);
+router.post('/my-crm-keys/:key/rotate', adminCtrl.rotateMyCrmKey);
+router.delete('/my-crm-keys/:key/revoke', adminCtrl.revokeMyCrmKey);
+
 export default router;
 
 

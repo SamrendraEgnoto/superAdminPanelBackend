@@ -47,6 +47,16 @@ const SuperAdminSchema = new mongoose.Schema({
     lastUsedOrigin: { type: String, default: null }
   }],
 
+  // Multi-tenant CRM Pull API keys for Delegated Super Admins (scope 'crm-read-leads').
+  crmKeys: [{
+    key: { type: String, required: true },
+    createdAt: { type: Date, default: Date.now },
+    revokedAt: { type: Date, default: null },
+    expiresAt: { type: Date, default: null },
+    scope: { type: String, default: 'crm-read-leads' },
+    lastUsedAt: { type: Date, default: null }
+  }],
+
   // ===== Encryption (Delegated SA — for leads from their own embed) =====
   // Per-tenant DEK wrapped under the platform KEK. Unlocked by the DSA's
   // passkey session; leads coming through the DSA's embed key are encrypted

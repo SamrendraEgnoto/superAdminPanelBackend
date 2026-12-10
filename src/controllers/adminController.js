@@ -17,6 +17,12 @@ import {
   normalizeAllowedOriginsList,
   normalizeEstimatorPageUrl
 } from '../utils/embedSecurity.js';
+import {
+  listCrmKeysForEntity,
+  generateCrmKeyForEntity,
+  rotateCrmKeyForEntity,
+  revokeCrmKeyForEntity
+} from '../utils/crmKeyManager.js';
 
 const normalizePermissions = (perms = []) => {
   const filtered = perms.filter(p => ['create-lead', 'create-sub-users', 'transfer-leads', 'share-leads'].includes(p));
@@ -947,6 +953,72 @@ export async function revokeMyEmbedKey(req, res, next) {
 
     res.json({ success: true, message: 'Embed key revoked immediately.' });
   } catch (err) {
+    next(err);
+  }
+}
+
+// ===== Tenant Admin CRM Pull API Keys =====
+
+export async function listMyCrmKeys(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id).select('crmKeys subdomain adminType estimatorPageUrl allowedOrigins');
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot manage CRM API keys.' });
+    }
+    res.json({
+      success: true,
+      data: listCrmKeysForEntity(admin),
+      subdomain: admin.subdomain || '',
+      estimatorPageUrl: admin.estimatorPageUrl || '',
+      allowedOrigins: admin.allowedOrigins || []
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function generateMyCrmKey(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id);
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot generate CRM API keys.' });
+    }
+    const created = await generateCrmKeyForEntity({ entity: admin, Model: Admin, targetType: 'admin', req });
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+}
+
+export async function rotateMyCrmKey(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id);
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot rotate CRM API keys.' });
+    }
+    const rotated = await rotateCrmKeyForEntity({ entity: admin, Model: Admin, targetType: 'admin', keyOrId: req.params.key, req });
+    res.json({ success: true, data: rotated });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+}
+
+export async function revokeMyCrmKey(req, res, next) {
+  try {
+    const admin = await Admin.findById(req.user.id);
+    if (!admin) return res.status(404).json({ message: 'Admin not found' });
+    if (admin.adminType === 'data-viewer') {
+      return res.status(403).json({ message: 'Data-viewer admins cannot revoke CRM API keys.' });
+    }
+    await revokeCrmKeyForEntity({ entity: admin, targetType: 'admin', keyOrId: req.params.key, req });
+    res.json({ success: true, message: 'CRM API key revoked immediately.' });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
     next(err);
   }
 }

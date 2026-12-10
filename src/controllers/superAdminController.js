@@ -18,6 +18,12 @@ import {
   normalizeAllowedOriginsList,
   normalizeEstimatorPageUrl
 } from '../utils/embedSecurity.js';
+import {
+  listCrmKeysForEntity,
+  generateCrmKeyForEntity,
+  rotateCrmKeyForEntity,
+  revokeCrmKeyForEntity
+} from '../utils/crmKeyManager.js';
 // ############################## code for super admin #########################
 
 const getSuperAdminChain = async (superAdminId) => {
@@ -1741,4 +1747,68 @@ export async function deleteDsaUser(req, res, next) {
 
     res.json({ success: true, message: 'User deleted.' });
   } catch (err) { next(err); }
+}
+
+// ===== DSA CRM Pull API Keys =====
+
+export async function listMyCrmKeys(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id).select('crmKeys subdomain role estimatorPageUrl allowedOrigins');
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin cannot view or create CRM API keys.' });
+    }
+    res.json({
+      success: true,
+      data: listCrmKeysForEntity(sa),
+      subdomain: sa.subdomain || '',
+      estimatorPageUrl: sa.estimatorPageUrl || '',
+      allowedOrigins: sa.allowedOrigins || []
+    });
+  } catch (err) { next(err); }
+}
+
+export async function generateMyCrmKey(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id);
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin cannot generate CRM API keys.' });
+    }
+    const created = await generateCrmKeyForEntity({ entity: sa, Model: SuperAdmin, targetType: 'superadmin', req });
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+}
+
+export async function rotateMyCrmKey(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id);
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin cannot rotate CRM API keys.' });
+    }
+    const rotated = await rotateCrmKeyForEntity({ entity: sa, Model: SuperAdmin, targetType: 'superadmin', keyOrId: req.params.key, req });
+    res.json({ success: true, data: rotated });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+}
+
+export async function revokeMyCrmKey(req, res, next) {
+  try {
+    const sa = await SuperAdmin.findById(req.user.id);
+    if (!sa) return res.status(404).json({ message: 'Super Admin not found' });
+    if (sa.role !== 'delegated') {
+      return res.status(403).json({ message: 'Root Super Admin cannot revoke CRM API keys.' });
+    }
+    await revokeCrmKeyForEntity({ entity: sa, targetType: 'superadmin', keyOrId: req.params.key, req });
+    res.json({ success: true, message: 'CRM API key revoked immediately.' });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
 }

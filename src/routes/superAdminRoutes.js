@@ -48,6 +48,12 @@ router.post('/my-embed-keys', superAdminCtrl.generateMyEmbedKey);
 router.post('/my-embed-keys/:key/rotate', superAdminCtrl.rotateMyEmbedKey);
 router.delete('/my-embed-keys/:key/revoke', superAdminCtrl.revokeMyEmbedKey);
 
+// ===== DSA Personal CRM Pull API Keys =====
+router.get('/my-crm-keys', superAdminCtrl.listMyCrmKeys);
+router.post('/my-crm-keys', superAdminCtrl.generateMyCrmKey);
+router.post('/my-crm-keys/:key/rotate', superAdminCtrl.rotateMyCrmKey);
+router.delete('/my-crm-keys/:key/revoke', superAdminCtrl.revokeMyCrmKey);
+
 // ===== DSA Lead Management & Sharing =====
 // DSA views their own leads (from their embed key) and shares subsets to
 // data-viewer Admins they created.

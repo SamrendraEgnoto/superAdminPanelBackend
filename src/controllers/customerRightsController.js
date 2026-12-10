@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import BuildingInfo from '../models/BuildingInfo.js';
 import Admin from '../models/Admin.js';
 import AuditLog from '../models/AuditLog.js';
@@ -89,6 +90,13 @@ export async function eraseCustomerLead(req, res, next) {
           await col.deleteOne({ _id: new mongoose.Types.ObjectId(estId) });
         }
         await col.deleteOne({ _id: estId });
+        const crmCol = mongoose.connection.db.collection('crm_leads');
+        await crmCol.deleteMany({
+          $or: [
+            { reference3dNumber: String(estId) },
+            { idempotencyKey: `estimator-building:${estId}` }
+          ]
+        });
       } catch (cascadeErr) {
         console.warn('[ErasureCascade] Failed to delete raw building:', cascadeErr.message);
       }
@@ -205,6 +213,23 @@ export async function optOutCustomerLead(req, res, next) {
 
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
+    }
+
+    if (lead.estimatorBuildingId) {
+      try {
+        const crmCol = mongoose.connection.db.collection('crm_leads');
+        await crmCol.updateMany(
+          {
+            $or: [
+              { reference3dNumber: String(lead.estimatorBuildingId) },
+              { idempotencyKey: `estimator-building:${lead.estimatorBuildingId}` }
+            ]
+          },
+          { $set: { doNotSellOrShare: optOut, optOutTimestamp: now, updatedAt: now } }
+        );
+      } catch (crmErr) {
+        console.warn('[CustomerOptOut] Failed to sync crm_leads opt-out:', crmErr.message);
+      }
     }
 
     try {

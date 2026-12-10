@@ -26,6 +26,7 @@ import SuperAdmin from '../models/SuperAdmin.js';
 import AuditLog from '../models/AuditLog.js';
 import { getTenantDEK, recoverDEK } from '../services/tenantCrypto.js';
 import { createEmbedSessionForSite, resolveEmbedKey } from '../middlewares/embedKeyAuth.js';
+import { resolveCrmKey } from '../utils/crmKeyManager.js';
 
 const router = Router();
 router.use(internalAuth);
@@ -289,6 +290,54 @@ router.post('/embed-sessions', async (req, res, next) => {
       expiresIn: result.expiresIn,
       adminId: result.adminId || null,
       superAdminId: result.superAdminId || null,
+      businessDbName: result.businessDbName || 'api',
+      subdomain: result.subdomain || '',
+      companyName: result.companyName || '',
+      estimatorPageUrl: result.estimatorPageUrl || '',
+      allowedOrigins: Array.isArray(result.allowedOrigins) ? result.allowedOrigins : []
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @desc Validate a tenant-scoped CRM Pull API key (`X-CRM-API-Key` / body `{ key }`).
+ * @route POST /api/internal/crm-keys/validate
+ * @access Internal service (X-Internal-Secret)
+ */
+router.post('/crm-keys/validate', async (req, res, next) => {
+  try {
+    const rawKey = String(req.body?.key || req.headers['x-crm-api-key'] || '').trim();
+    const result = await resolveCrmKey(rawKey);
+
+    await writeInternalAudit({
+      req,
+      action: result.valid ? 'internal.crm_key.validate' : 'internal.crm_key.rejected',
+      adminId: result.adminId || result.superAdminId || null,
+      callingService: getCallingService(req),
+      metadata: { status: result.valid ? 'valid' : result.reason, subdomain: result.subdomain || '' }
+    });
+
+    if (!result.valid) {
+      return res.json({
+        success: true,
+        valid: false,
+        reason: result.reason,
+        adminId: null,
+        superAdminId: null,
+        subdomain: '',
+        estimatorPageUrl: ''
+      });
+    }
+
+    return res.json({
+      success: true,
+      valid: true,
+      adminId: result.adminId || null,
+      superAdminId: result.superAdminId || null,
+      isSuperAdmin: Boolean(result.isSuperAdmin),
+      scope: result.scope || 'crm-read-leads',
       businessDbName: result.businessDbName || 'api',
       subdomain: result.subdomain || '',
       companyName: result.companyName || '',
