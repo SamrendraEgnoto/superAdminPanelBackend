@@ -3,6 +3,7 @@ import morgan from 'morgan';
 import helmet from 'helmet';
 import cors from 'cors';
 import path from 'path';
+import mongoose from 'mongoose';
 import { fileURLToPath } from 'url';
 import errorHandler from './middlewares/errorHandler.js';
 import authRoutes from './routes/authRoutes.js';
@@ -115,8 +116,34 @@ app.use(helmet({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static files
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+// Serve static files on both /uploads and /api/uploads (Nginx forwards /api/* to Express),
+// with MongoDB uploaded_files fallback when disk file is on another instance.
+const uploadsDir = path.join(__dirname, '../uploads');
+app.use(['/uploads', '/api/uploads'], express.static(uploadsDir));
+
+const SAFE_AVATAR_FILENAME_RE = /^[A-Za-z0-9._-]{1,160}$/;
+app.get(['/uploads/avatars/:filename', '/api/uploads/avatars/:filename'], async (req, res) => {
+  const filename = String(req.params.filename || '').trim();
+  if (!SAFE_AVATAR_FILENAME_RE.test(filename)) {
+    return res.status(400).end();
+  }
+  try {
+    const fileDoc = await mongoose.connection.db
+      .collection('uploaded_files')
+      .findOne({ filename });
+    if (!fileDoc || !fileDoc.data) {
+      return res.status(404).end();
+    }
+    const buf = Buffer.isBuffer(fileDoc.data)
+      ? fileDoc.data
+      : Buffer.from(fileDoc.data.buffer || fileDoc.data);
+    res.setHeader('Content-Type', fileDoc.contentType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.status(200).send(buf);
+  } catch {
+    return res.status(404).end();
+  }
+});
 
 // ===== ROUTES =====
 app.use('/api/auth', authRoutes);

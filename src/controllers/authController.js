@@ -1,3 +1,5 @@
+import fs from 'fs';
+import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import SuperAdmin from '../models/SuperAdmin.js';
@@ -512,9 +514,29 @@ export async function resetPassword(req, res, next) {
 export async function uploadAvatar(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
-    
-    const avatarUrl = `/uploads/avatars/${req.file.filename}`;
-    
+
+    const avatarUrl = `/api/uploads/avatars/${req.file.filename}`;
+
+    // Persist binary in MongoDB too so uploaded avatars work across local/live or container restarts
+    try {
+      const fileBuffer = await fs.promises.readFile(req.file.path);
+      await mongoose.connection.db.collection('uploaded_files').updateOne(
+        { filename: req.file.filename },
+        {
+          $set: {
+            filename: req.file.filename,
+            contentType: req.file.mimetype || 'application/octet-stream',
+            data: fileBuffer,
+            updatedAt: new Date()
+          },
+          $setOnInsert: { createdAt: new Date() }
+        },
+        { upsert: true }
+      );
+    } catch (storeErr) {
+      console.warn('[uploadAvatar] MongoDB fallback store skipped:', storeErr.message);
+    }
+
     // Update the user's avatar in the database — handle all roles incl. root/delegated
     let Model;
     const role = String(req.user.role || '').toLowerCase();

@@ -34,14 +34,28 @@ export const getSettings = async (req, res, next) => {
 export const updateSettings = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const updateData = req.body;
-    
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const allowedSections = ['notifications', 'appearance', 'system', 'integration'];
+
+    // Flatten allowed sections into dot-notation $set so partial updates preserve sibling keys
+    // and immutable fields like _id / userId are never written to MongoDB.
+    const setOps = { updatedAt: new Date() };
+    for (const section of allowedSections) {
+      const sectionData = body[section];
+      if (sectionData && typeof sectionData === 'object' && !Array.isArray(sectionData)) {
+        for (const [k, v] of Object.entries(sectionData)) {
+          if (k === '_id' || k === '__v' || v === undefined) continue;
+          setOps[`${section}.${k}`] = v;
+        }
+      }
+    }
+
     let settings = await Settings.findOneAndUpdate(
       { userId },
-      { $set: updateData },
+      { $set: setOps },
       { new: true, upsert: true, runValidators: true }
     );
-    
+
     res.status(200).json({
       success: true,
       message: 'Settings updated successfully',
